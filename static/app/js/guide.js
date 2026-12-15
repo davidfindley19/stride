@@ -68,6 +68,23 @@ export const GUIDE = {
       "Training time is everything Garmin recorded this week (walking isn't counted). Easy share is time in heart-rate zones 1–2.",
     ],
   },
+  weather: {
+    title: "Run weather",
+    body: [
+      "The best one- or two-hour window to run outside in the daylight left today, or tomorrow morning once it's dark. The forecast is Open-Meteo's for where your outdoor Garmin activities usually start (set STRIDE_LAT and STRIDE_LON in .env to change it).",
+      "Each hour is scored on feels-like temperature (45–60°F is ideal, and heat counts against it faster than cold), chance of rain, wind and gusts. Freezing rain, storms and snow count heavily. The strip shows the actual temperature.",
+      "What to wear follows the feels-like temperature, plus a windproof shell when it's windy, a rain jacket when rain is likely and traction for snow.",
+      "Ice, storms, heavy snow or a feels-like of −10°F or colder suggest the treadmill or Zwift instead.",
+    ],
+  },
+  bedtime: {
+    title: "Bedtime",
+    body: [
+      "When to be in bed tonight so you wake at your usual time with the sleep you need. It shows from 3 pm once Garmin has a few nights of sleep times.",
+      ["Wake time: the middle of your recent wake-ups on the same weekday, or on weekdays or weekends.", "Sleep need: Garmin's need for tonight, else its baseline, else 8 hours.", "Plus 15 minutes to fall asleep."],
+      "It adds 30 minutes before a key, hard or long session tomorrow, or after a short or poor night.",
+    ],
+  },
   plan: {
     title: "Your plan",
     body: [
@@ -182,7 +199,7 @@ export const GUIDE = {
 };
 
 export const GUIDE_ORDER = [
-  ["Today", ["readiness", "strain", "sleep", "coach", "vitals", "week"]],
+  ["Today", ["readiness", "strain", "sleep", "coach", "vitals", "week", "weather", "bedtime"]],
   ["Recovery", ["hrv", "rhr", "bodybattery", "fitnessage"]],
   ["Training", ["plan", "load", "volume", "intensity", "fitness", "zones"]],
   ["Running", ["mileage", "easypace", "efficiency", "bests", "predictions", "runtypes", "streak", "heatmap"]],

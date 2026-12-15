@@ -42,7 +42,12 @@ CREATE TABLE IF NOT EXISTS recovery_daily (
     stress_avg        INTEGER,
     respiration_avg   INTEGER,
     spo2_avg          INTEGER,
-    updated_at        TEXT
+    updated_at        TEXT,
+    sleep_start_local       TEXT,
+    sleep_end_local         TEXT,
+    sleep_need_min          INTEGER,
+    next_sleep_need_min     INTEGER,
+    sleep_need_baseline_min INTEGER
 );
 CREATE TABLE IF NOT EXISTS garmin_daily_calories (
     date     TEXT PRIMARY KEY,
@@ -68,6 +73,31 @@ CREATE TABLE IF NOT EXISTS garmin_activities (
 CREATE INDEX IF NOT EXISTS idx_garmin_activities_date ON garmin_activities(date);
 """
 
+# Columns added after a table was first created. CREATE TABLE IF NOT EXISTS
+# leaves an existing table alone, so connect() adds any of these it lacks.
+ADDED_COLUMNS = [
+    ("recovery_daily", "sleep_start_local", "TEXT"),        # local wall time, ISO
+    ("recovery_daily", "sleep_end_local", "TEXT"),
+    ("recovery_daily", "sleep_need_min", "INTEGER"),        # Garmin's need for that night
+    ("recovery_daily", "next_sleep_need_min", "INTEGER"),   # ... and for the night after
+    ("recovery_daily", "sleep_need_baseline_min", "INTEGER"),
+]
+
+
+def _add_missing_columns(conn: sqlite3.Connection) -> None:
+    have: dict[str, set] = {}
+    for table, col, kind in ADDED_COLUMNS:
+        if table not in have:
+            have[table] = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if col in have[table]:
+            continue
+        try:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
+        except sqlite3.OperationalError as exc:  # another connection added it first
+            if "duplicate column" not in str(exc).lower():
+                raise
+        have[table].add(col)
+
 
 def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     # timeout: wait for another writer (background sync, Strava store) instead of
@@ -77,6 +107,7 @@ def connect(db_path: Path | str | None = None) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
+    _add_missing_columns(conn)
     return conn
 
 
@@ -126,6 +157,21 @@ def map_hrv(rec: dict) -> dict:
     )
 
 
+def _local_time(ms) -> str | None:
+    """Garmin's *TimestampLocal fields are epoch ms of the local wall-clock time,
+    so reading them as UTC gives local time (ISO, no zone)."""
+    if isinstance(ms, bool) or not isinstance(ms, (int, float)) or ms <= 0:
+        return None
+    return (datetime(1970, 1, 1) + timedelta(milliseconds=ms)).isoformat(timespec="seconds")
+
+
+def _need_min(rec: dict, key: str, field: str) -> int | None:
+    """sleepNeed / nextSleepNeed: {"baseline": 480, "actual": 465, ...} in minutes."""
+    need = rec.get(key)
+    v = need.get(field) if isinstance(need, dict) else None
+    return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0 else None
+
+
 def map_sleep(rec: dict) -> dict:
     return dict(
         sleep_seconds=rec.get("sleepTimeSeconds"),
@@ -136,6 +182,12 @@ def map_sleep(rec: dict) -> dict:
         sleep_score=_sleep_score(rec),
         sleep_avg_hr=rec.get("avgHeartRate"),
         sleep_avg_stress=rec.get("avgSleepStress"),
+        sleep_start_local=_local_time(rec.get("sleepStartTimestampLocal")),
+        sleep_end_local=_local_time(rec.get("sleepEndTimestampLocal")),
+        sleep_need_min=_need_min(rec, "sleepNeed", "actual"),
+        next_sleep_need_min=_need_min(rec, "nextSleepNeed", "actual"),
+        sleep_need_baseline_min=(_need_min(rec, "nextSleepNeed", "baseline")
+                                 or _need_min(rec, "sleepNeed", "baseline")),
     )
 
 

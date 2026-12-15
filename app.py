@@ -3480,6 +3480,84 @@ def api_easy_check():
         return api_error(e)
 
 
+# ── Feature: weather & bedtime ────────────────────────────────────────────────
+def _feature_now():
+    """Wall-clock time for the weather and bedtime cards (tests replace it)."""
+    return datetime.now()
+
+
+def _plan_days_ahead(conn, today):
+    """Planned sessions (winter plan + Runna) for today and the next 6 days."""
+    return _garmin_plan.week_status(conn, today=today, start=today)["days"]
+
+
+def _todays_outdoor_run(day):
+    """Today's still-to-do run from the plan, unless it's on the treadmill."""
+    for s in day["sessions"]:
+        if s.get("sport") == "run" and s.get("status") == "today" \
+                and "treadmill" not in (s.get("title") or "").lower():
+            return {"title": s.get("title"), "minutes": s.get("minutes"),
+                    "source": s.get("source", "plan"), "key": bool(s.get("key"))}
+    return None
+
+
+@app.route("/api/weather/today")
+def api_weather_today():
+    """Run weather: best window to run outside, an hourly strip, what to wear and
+    hazards (weather.py). {available: false, reason} when there's no location or
+    Open-Meteo can't be reached."""
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    try:
+        import weather as weather_mod
+        from garmin.sync import connect
+        now = _feature_now()
+        conn = connect(STRIDE_DB)
+        try:
+            loc = weather_mod.home_location(conn)
+            run = None
+            if loc:
+                try:
+                    run = _todays_outdoor_run(_plan_days_ahead(conn, now.date())[0])
+                except Exception:
+                    log.warning("weather: plan unavailable", exc_info=True)
+        finally:
+            conn.close()
+        if not loc:
+            return jsonify({"available": False, "reason": "no location"})
+        raw = weather_mod.forecast(loc["lat"], loc["lon"])
+        if not raw:
+            return jsonify({"available": False, "reason": "forecast unavailable", "location": loc})
+        return jsonify({"available": True, "location": loc, **weather_mod.report(raw, now, run=run)})
+    except Exception as e:
+        return api_error(e)
+
+
+@app.route("/api/bedtime")
+def api_bedtime():
+    """Tonight's bedtime target from Garmin sleep history and tomorrow's plan
+    (bedtime.py). {show: false, why} before mid-afternoon or without 3+ nights."""
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    try:
+        import bedtime as bedtime_mod
+        from garmin.sync import connect
+        now = _feature_now()
+        conn = connect(STRIDE_DB)
+        try:
+            nights = bedtime_mod.recent_nights(conn, now.date())
+            tomorrow = []
+            if now.hour >= bedtime_mod.SHOW_FROM_HOUR:
+                try:
+                    tomorrow = [{**s, "day_type": _plan_day_type(s)}
+                                for s in _plan_days_ahead(conn, now.date())[1]["sessions"]]
+                except Exception:
+                    log.warning("bedtime: plan unavailable", exc_info=True)
+        finally:
+            conn.close()
+        return jsonify(bedtime_mod.target(nights, now, tomorrow))
+    except Exception as e:
+        return api_error(e)
+
+
 # ── iPad display (glanceable view for a tablet on a stand) ────────────────────
 def _display_payload():
     import display
