@@ -16,8 +16,9 @@ class _RedactKey(logging.Filter):
     """Shortcuts send the passcode as ?key=; keep it out of stride.log's request lines."""
     def filter(self, record):
         msg = record.getMessage()
-        if "key=" in msg:
-            record.msg, record.args = re.sub(r"([?&]key=)[^&\s\"]*", r"\1***", msg), None
+        if "key" in msg.lower():
+            record.msg, record.args = re.sub(r"((?:[?&]|%3F|%26)key(?:=|%3D))[^&\s\"%]*", r"\1***", msg,
+                                             flags=re.I), None
         return True
 
 
@@ -109,11 +110,14 @@ app.secret_key = _secret_key()
 # stays trusted (a signed cookie, renewed on every visit, kept a year). The Mac
 # itself is never asked. Shortcuts can pass ?key=<passcode> or X-Stride-Key.
 import hmac as _hmac, hashlib as _hashlib, time as _time, html as _html
-from urllib.parse import quote as _quote
+from urllib.parse import quote as _quote, urlencode as _urlencode
 app.config.update(PERMANENT_SESSION_LIFETIME=timedelta(days=365), SESSION_COOKIE_SAMESITE="Lax")
 _OPEN_PREFIXES = ("/static/", "/favicon", "/manifest", "/apple-touch-icon")
 _OPEN_PATHS = {"/unlock", "/api/version"}
-_unlock_fails = {}   # ip -> [failure times]
+# ip -> [failure times], kept apart so a Shortcut with an old key can't lock
+# the phone's browser out of the unlock form (and vice versa)
+_fails = {"form": {}, "key": {}}
+_unlock_fails, _key_fails = _fails["form"], _fails["key"]
 _fails_lock = threading.Lock()
 FAIL_WINDOW, FAILS_PER_IP, FAILS_TOTAL = 600, 5, 30   # wrong passcodes / keys per 10 minutes
 
@@ -123,23 +127,30 @@ def _same_code(given, code):
     return _hmac.compare_digest((given or "").strip().encode(), code.encode())
 
 
-def _locked_out(ip):
+def _locked_out(ip, kind="form"):
     """Too many wrong passcodes from this address, or from everywhere (guessing
     from many addresses). Trusted devices aren't affected; new ones wait."""
     now = _time.time()
     with _fails_lock:
-        recent = {k: [t for t in v if now - t < FAIL_WINDOW] for k, v in _unlock_fails.items()}
+        recent = {k: [t for t in v if now - t < FAIL_WINDOW] for k, v in _fails[kind].items()}
     return len(recent.get(ip, [])) >= FAILS_PER_IP or sum(map(len, recent.values())) >= FAILS_TOTAL
 
 
-def _note_fail(ip):
+def _note_fail(ip, kind="form"):
     now = _time.time()
     with _fails_lock:
-        for k in list(_unlock_fails):
-            _unlock_fails[k] = [t for t in _unlock_fails[k] if now - t < FAIL_WINDOW]
-            if not _unlock_fails[k]:
-                del _unlock_fails[k]
-        _unlock_fails.setdefault(ip, []).append(now)
+        book = _fails[kind]
+        for k in list(book):
+            book[k] = [t for t in book[k] if now - t < FAIL_WINDOW]
+            if not book[k]:
+                del book[k]
+        book.setdefault(ip, []).append(now)
+
+
+def _safe_next(nxt):
+    """Only a path on this site: no //host, /\\host, control characters or spaces
+    (browsers drop tabs, so "/\t/host" would become "//host")."""
+    return nxt if nxt and re.fullmatch(r"/(?![/\\])[\x21-\x7e]*", nxt) else "/"
 
 
 def _passcode():
@@ -153,6 +164,10 @@ def _passcode_tag(code):
 
 
 def _is_local():
+    """The Mac itself. A tunnel or proxy on the Mac (ssh -L, tailscale serve,
+    cloudflared) makes every visitor look local: set STRIDE_TRUST_LOCALHOST=0 then."""
+    if (_read_env("STRIDE_TRUST_LOCALHOST") or "1").strip() == "0":
+        return False
     return request.remote_addr in ("127.0.0.1", "::1")
 
 
@@ -165,15 +180,16 @@ def _require_passcode():
     if path in _OPEN_PATHS or path.startswith(_OPEN_PREFIXES):
         return None
     given = request.args.get("key") or request.headers.get("X-Stride-Key") or ""
-    if given and not _locked_out(request.remote_addr):
+    if given and not _locked_out(request.remote_addr, "key"):
         if _same_code(given, code):
             return None
-        _note_fail(request.remote_addr)       # wrong keys count like wrong passcodes
+        _note_fail(request.remote_addr, "key")   # wrong keys are throttled like wrong passcodes
     if session.get("trusted") == _passcode_tag(code):
         return None
     if path.startswith("/api/"):
         return jsonify({"error": "locked", "unlock": "/unlock"}), 401
-    nxt = request.full_path if request.query_string else path
+    args = [(k, v) for k, v in request.args.items(multi=True) if k != "key"]
+    nxt = _safe_next(path + ("?" + _urlencode(args) if args else ""))
     return redirect("/unlock?next=" + _quote(nxt))
 
 
@@ -198,9 +214,7 @@ UNLOCK_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
 @app.route("/unlock", methods=["GET", "POST"])
 def unlock():
     code = _passcode()
-    nxt = request.values.get("next") or "/"
-    if not nxt.startswith("/") or nxt.startswith("//") or "\\" in nxt:   # "/\x" is "//x" to browsers
-        nxt = "/"
+    nxt = _safe_next(request.values.get("next") or "/")
     if not code or _is_local() or session.get("trusted") == _passcode_tag(code):
         return redirect(nxt)
     error = ""
@@ -1567,21 +1581,23 @@ def api_shoes():
         return jsonify({"shoes": auto + shoes, "source": "strava" if auto else "manual"})
 
 
-_gear_cache = {}   # gear_id -> (fetched_at, dict); Strava gear changes slowly
+_gear_cache = {}   # gear_id -> (fetched_at, dict or None); Strava gear changes slowly
 GEAR_TTL = 6 * 3600
+GEAR_RETRY = 300   # a failed lookup with nothing to fall back on is retried after 5 minutes
 
 
 def _strava_gear(gear_id):
     hit = _gear_cache.get(gear_id)
-    if hit and (datetime.now() - hit[0]).total_seconds() < GEAR_TTL:
+    if hit and (datetime.now() - hit[0]).total_seconds() < (GEAR_TTL if hit[1] else GEAR_RETRY):
         return hit[1]
     try:
-        r = http_get(f"{STRAVA_API_BASE}/gear/{gear_id}", headers=get_headers(), timeout=15)
+        r = http_get(f"{STRAVA_API_BASE}/gear/{gear_id}", headers=get_headers(), timeout=8)
         data = r.json() if r.status_code == 200 else None
     except (requests.RequestException, ValueError):
         data = None
-    if data is None and hit:
-        return hit[1]          # keep showing the last good answer
+    if data is None and hit and hit[1]:
+        _gear_cache[gear_id] = (datetime.now(), hit[1])   # keep the last good answer, ask again in 6 h
+        return hit[1]
     _gear_cache[gear_id] = (datetime.now(), data)
     return data
 
@@ -1596,9 +1612,13 @@ def _strava_shoes(activities):
         if g and str(g).startswith("g"):        # g… = shoes, b… = bikes
             used[g].append(a)
     since = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+    get_headers()                      # refresh an expired token once, before the parallel lookups
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        gears = dict(zip(used, pool.map(_strava_gear, used)))
     out = []
     for gid, acts in used.items():
-        gear = _strava_gear(gid)
+        gear = gears.get(gid)
         if not gear:
             continue
         total = m_to_mi(gear.get("distance") or 0)

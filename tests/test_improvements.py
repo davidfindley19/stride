@@ -144,3 +144,70 @@ def test_unlock_next_cannot_leave_the_site(app_client, monkeypatch):
     stride._unlock_fails.clear()
     r = c.post("/unlock", data={"passcode": "246810", "next": "/\\evil.example"}, environ_base=LAN)
     assert r.status_code == 302 and r.headers["Location"] in ("/", "http://localhost/")
+
+
+def test_unlock_next_rejects_control_characters(app_client, monkeypatch):
+    stride, c = app_client
+    monkeypatch.setenv("STRIDE_PASSCODE", "246810")
+    stride._unlock_fails.clear()
+    for bad in ("/\t/evil.example", "/\n/evil.example", "/ /x", "//evil.example", "https://evil.example"):
+        assert stride._safe_next(bad) == "/"
+    assert stride._safe_next("/display?x=1") == "/display?x=1"
+    r = c.get("/unlock?next=/%09/evil.example")           # the Mac itself: straight through
+    assert r.status_code == 302 and "evil" not in r.headers["Location"]
+
+
+def test_key_never_lands_in_next(app_client, monkeypatch):
+    stride, c = app_client
+    monkeypatch.setenv("STRIDE_PASSCODE", "246810")
+    stride._key_fails.clear()
+    r = c.get("/display?key=1357&mode=dark", environ_base=LAN)
+    assert r.status_code == 302 and "1357" not in r.headers["Location"] and "mode%3Ddark" in r.headers["Location"]
+    stride._key_fails.clear()
+
+
+def test_stale_shortcut_key_does_not_block_the_unlock_form(app_client, monkeypatch):
+    stride, c = app_client
+    monkeypatch.setenv("STRIDE_PASSCODE", "246810")
+    stride._key_fails.clear(); stride._unlock_fails.clear()
+    for _ in range(6):
+        c.get("/api/today.txt?key=old-code", environ_base=LAN)
+    r = c.post("/unlock", data={"passcode": "246810", "next": "/"}, environ_base=LAN)
+    assert r.status_code == 302
+    stride._key_fails.clear()
+
+
+def test_trust_localhost_switch(app_client, monkeypatch):
+    stride, c = app_client
+    _unlocked(stride)
+    monkeypatch.setenv("STRIDE_PASSCODE", "246810")
+    assert c.get("/api/race/plan").status_code == 200
+    monkeypatch.setenv("STRIDE_TRUST_LOCALHOST", "0")
+    assert c.get("/api/race/plan").status_code == 401
+
+
+def test_failed_gear_lookup_is_retried_soon(app_client, monkeypatch):
+    stride, _ = app_client
+    calls = []
+
+    class R:
+        def __init__(self, code): self.status_code = code
+        def json(self): return {"name": "Ride 19", "distance": 1000}
+
+    responses = [R(429), R(200)]
+    monkeypatch.setattr(stride, "http_get", lambda *a, **k: calls.append(1) or responses.pop(0))
+    stride._gear_cache.clear()
+    assert stride._strava_gear("g9") is None
+    assert stride._strava_gear("g9") is None and len(calls) == 1         # not hammered right away
+    t, d = stride._gear_cache["g9"]
+    stride._gear_cache["g9"] = (t - timedelta(seconds=stride.GEAR_RETRY + 1), d)
+    assert stride._strava_gear("g9")["name"] == "Ride 19" and len(calls) == 2
+    stride._gear_cache.clear()
+
+
+def test_encoded_key_redacted_too(app_client):
+    import logging
+    stride, _ = app_client
+    rec = logging.LogRecord("werkzeug", logging.INFO, __file__, 1, '"%s" %s', ("GET /unlock?next=/display%3Fkey%3D2468 HTTP/1.1", "200"), None)
+    stride._RedactKey().filter(rec)
+    assert "2468" not in rec.getMessage()

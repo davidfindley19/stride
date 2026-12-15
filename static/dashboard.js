@@ -1420,12 +1420,13 @@ function renderShoes(shoes) {
     return '<div class="shoe-card ' + shoe.alert_status + '">' +
       '<div style="display:flex;justify-content:space-between;align-items:flex-start">' +
         '<div>' +
-          '<div style="font-weight:600;font-size:.85rem;margin-bottom:1px">' + shoe.name + '</div>' +
-          '<div style="font-family:var(--mono);font-size:.62rem;color:var(--muted)">Added ' + shoe.added + '</div>' +
+          '<div style="font-weight:600;font-size:.85rem;margin-bottom:1px">' + esc(shoe.name) + '</div>' +
+          '<div style="font-family:var(--mono);font-size:.62rem;color:var(--muted)">' +
+            (shoe.source === 'strava' ? (shoe.last_used ? 'Last run ' + esc(shoe.last_used) : 'From Strava') : 'Added ' + esc(shoe.added)) + '</div>' +
         '</div>' +
         '<div style="display:flex;align-items:center;gap:8px">' +
           (statusMsg ? '<span style="font-size:.62rem;color:' + color + '">' + statusMsg + '</span>' : '') +
-          '<button onclick="deleteShoe(\'' + shoe.id + '\')" style="font-family:var(--mono);font-size:.6rem;color:var(--muted);background:none;border:1px solid var(--border);padding:1px 6px;border-radius:2px;cursor:pointer">remove</button>' +
+          (shoe.source === 'strava' ? '' : '<button onclick="deleteShoe(\'' + esc(shoe.id) + '\')" style="font-family:var(--mono);font-size:.6rem;color:var(--muted);background:none;border:1px solid var(--border);padding:1px 6px;border-radius:2px;cursor:pointer">remove</button>') +
         '</div>' +
       '</div>' +
       '<div class="shoe-progress"><div class="shoe-progress-fill" style="width:' + pct + '%;background:' + color + '"></div></div>' +
