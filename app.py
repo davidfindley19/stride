@@ -12,6 +12,18 @@ log = logging.getLogger("stride")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
 
+class _RedactKey(logging.Filter):
+    """Shortcuts send the passcode as ?key=; keep it out of stride.log's request lines."""
+    def filter(self, record):
+        msg = record.getMessage()
+        if "key=" in msg:
+            record.msg, record.args = re.sub(r"([?&]key=)[^&\s\"]*", r"\1***", msg), None
+        return True
+
+
+logging.getLogger("werkzeug").addFilter(_RedactKey())
+
+
 def _read_env(key, default=""):
     """Environment first, then .env next to app.py."""
     val = os.environ.get(key, "")

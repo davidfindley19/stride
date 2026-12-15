@@ -104,3 +104,12 @@ def test_hr_effort_uses_watch_zones(monkeypatch):
     assert fuel.classify_day(4.0, 158, 2000) == "hard"        # zone 4
     assert fuel._classify_cardio(105, 7200) != "long"          # gentle 2h hike isn't a long day
     assert fuel._classify_cardio(140, 7200) == "long"
+
+
+def test_passcode_redacted_from_request_log(app_client):
+    import logging
+    stride, _ = app_client
+    rec = logging.LogRecord("werkzeug", logging.INFO, __file__, 1,
+                            '%s - - [%s] "%s" %s %s', ("192.168.50.20", "now", "GET /api/today.txt?key=246810&x=1 HTTP/1.1", "200", "-"), None)
+    stride._RedactKey().filter(rec)
+    assert "246810" not in rec.getMessage() and "key=***&x=1" in rec.getMessage()
