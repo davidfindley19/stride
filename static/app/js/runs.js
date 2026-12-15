@@ -1,12 +1,15 @@
 /* Runs: summary, weekly mileage vs 4-week average, bests, easy-pace and
    efficiency trends, the run list (typed, filterable), year heatmap, shoes,
-   race planner, 12-week review. Data: /api/runs (runs.py), /api/performance. */
+   race planner, 12-week review. Data: /api/runs (runs.py), /api/performance.
+   Race predictions live in predict.js, the Runna easy-limit check in easy-check.js. */
 import {
   h, api, icon, card, clear, skeleton, errorState, emptyState, fmtPace, fmtDur, fmtDate, relDay, plural, RUN_TYPE,
   makeChart, chartOptions, crosshair, col, alpha, statTile, tableToggle, infoButton, toast, todayISO,
 } from "./core.js";
 import { runRow } from "./today.js";
 import { openRun } from "./run-detail.js";
+import { renderPredictions, addRacePrediction } from "./predict.js";
+import { renderEasyCheck } from "./easy-check.js";
 
 let feed = null;
 const state = { type: "all", week: null, shown: 20 };
@@ -15,6 +18,7 @@ export async function mount(root) {
   const summary = card(null, { cls: "span-12" }, skeleton(3, 28));
   const miles = card("Weekly mileage", { icon: "run", color: "var(--s-run)", info: "mileage", cls: "span-8" }, skeleton(6));
   const bests = card("Bests", { icon: "trophy", color: "var(--fuel)", info: "bests", cls: "span-4" }, skeleton(6));
+  const predictions = card("Race predictions", { icon: "gauge", color: "var(--t-race)", info: "predictions", cls: "span-12" }, skeleton(2, 28));
   const pace = card("Easy pace", { icon: "timer", color: "var(--t-easy)", info: "easypace", cls: "span-6" }, skeleton(5));
   const eff = card("Aerobic efficiency", { icon: "heart", color: "var(--heart)", info: "efficiency", cls: "span-6" }, skeleton(5));
   const list = card("All runs", { icon: "layers", info: "runtypes", cls: "span-12" }, skeleton(6, 40));
@@ -22,7 +26,7 @@ export async function mount(root) {
   const shoes = card("Shoes", { icon: "shoe", cls: "span-6" }, skeleton(3));
   const race = card("Race", { icon: "flag", cls: "span-6" }, skeleton(3));
   const review = card("12-week review", { icon: "sparkles", color: "var(--ready)", info: "review", cls: "span-12" });
-  clear(root, summary, miles, bests, pace, eff, list, heat, shoes, race, review);
+  clear(root, summary, miles, bests, predictions, pace, eff, list, heat, shoes, race, review);
 
   try {
     feed = await api("/api/runs", { ttl: 300000 });
@@ -37,7 +41,9 @@ export async function mount(root) {
   renderSummary(summary);
   renderMileage(miles, list);
   renderBests(bests);
+  renderPredictions(predictions);
   renderEasyPace(pace);
+  renderEasyCheck(pace);
   renderList(list);
   api("/api/performance", { ttl: 600000 }).then((p) => { renderEfficiency(eff, p); renderHeat(heat, p); })
     .catch((e) => { body(eff, errorState(e)); body(heat, errorState(e)); });
@@ -312,6 +318,7 @@ async function renderRace(el) {
       })) : null,
     r.fuel_note ? h("p.chart-note", r.fuel_note) : null,
     h("div", { style: { marginTop: "10px" } }, form));
+  addRacePrediction(el, r);
 }
 
 // ── 12-week review (Claude) ──────────────────────────────────────────────
