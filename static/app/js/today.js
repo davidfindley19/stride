@@ -89,7 +89,11 @@ function syncLine(r) {
   const btn = h("button.link-btn", { type: "button", style: { marginLeft: "auto" } }, icon("refresh"), "Sync Garmin");
   btn.addEventListener("click", async () => {
     btn.disabled = true; btn.querySelector("svg").style.animation = "spin .9s linear infinite";
-    try { await api("/api/garmin/sync?days=3", { method: "POST" }); forget(); toast("Garmin synced"); mount(document.getElementById("view-today")); }
+    try {
+      const res = await api("/api/garmin/sync?days=3", { method: "POST" });
+      if (res && res.error) throw res;   // the endpoint reports sync errors with a 200
+      forget(); toast("Garmin synced"); mount(document.getElementById("view-today"));
+    }
     catch (e) { toast("Sync failed"); btn.disabled = false; }
   });
   let msg = when ? `Garmin synced ${when}` : "Not synced yet";
@@ -309,7 +313,7 @@ function renderVitals(el, r, hist) {
   replaceBody(el, h("div.vitals",
     vital("wave", "var(--ready)", "HRV", t.hrv_last_night, "ms", hl, hh, null, null, hl ? inOut(t.hrv_last_night, hl, hh, " ms") : ""),
     vital("heart", "var(--heart)", "Resting HR", t.resting_hr, "bpm", rl, rh, null, null, inOut(t.resting_hr, rl, rh, "")),
-    vital("moon", "var(--sleep)", "Sleep", +(t.sleep_seconds / 3600).toFixed(1), "h", sl && sl / 3600, sh && sh / 3600, null, [3, 10], inOut(t.sleep_seconds / 3600, sl && sl / 3600, sh && sh / 3600, "h", (x) => x.toFixed(1))),
+    vital("moon", "var(--sleep)", "Sleep", t.sleep_seconds != null ? +(t.sleep_seconds / 3600).toFixed(1) : null, "h", sl && sl / 3600, sh && sh / 3600, null, [3, 10], inOut(t.sleep_seconds / 3600, sl && sl / 3600, sh && sh / 3600, "h", (x) => x.toFixed(1))),
     vital("battery", "var(--fuel)", "Body Battery", t.bb_max, "", bl, bh, null, [0, 100], t.bb_charged ? `Charged +${t.bb_charged} overnight` : inOut(t.bb_max, bl, bh, "")),
     vital("lungs", "var(--s-run)", "Respiration", t.respiration_avg, "brpm", pl, ph, null, null, inOut(t.respiration_avg, pl, ph, "")),
     t.spo2_avg ? vital("drop", "var(--heart)", "Blood oxygen", t.spo2_avg, "%", 94, 100, null, [85, 100], t.spo2_avg >= 94 ? "Normal (94–100%)" : "Below 94%") : null,

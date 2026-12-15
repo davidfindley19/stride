@@ -65,7 +65,7 @@ function renderTiles(el, profile) {
     statTile("Sleep · 7-night avg", sl7 ? fmtHM(sl7) : "—", null, ss7 ? `Score ${Math.round(ss7)}` : ""),
     fa ? h("div.stat", h("div.stat__label", "Fitness age ", infoButton("fitnessage")),
       h("div.stat__value", fa.fitness_age != null ? fa.fitness_age.toFixed(1) : "—", h("small", "yrs")),
-      h("div.stat__note", fa.chronological_age ? `${(fa.chronological_age - fa.fitness_age).toFixed(1)} younger than you are${fa.achievable ? ` · ${fa.achievable.toFixed(1)} achievable` : ""}` : ""))
+      h("div.stat__note", fa.chronological_age && fa.fitness_age != null ? `${Math.abs(fa.chronological_age - fa.fitness_age).toFixed(1)} ${fa.fitness_age <= fa.chronological_age ? "younger" : "older"} than you are${fa.achievable ? ` · ${fa.achievable.toFixed(1)} achievable` : ""}` : ""))
       : statTile("Fitness age", "—", null, "Not available")));
 }
 

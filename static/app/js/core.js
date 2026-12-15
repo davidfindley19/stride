@@ -37,6 +37,8 @@ export function clear(el, ...kids) { el.textContent = ""; append(el, kids); retu
 
 // ── API ──────────────────────────────────────────────────────────────────
 const memo = new Map();
+/** When data last changed through the app (any write); views older than this re-render. */
+export let dataChangedAt = 0;
 /** GET (memoised for `ttl` ms so several cards can share one request) or other methods. */
 export async function api(url, opts = {}) {
   const method = (opts.method || "GET").toUpperCase();
@@ -62,6 +64,8 @@ export async function api(url, opts = {}) {
     p.catch(() => memo.delete(url));
   } else {
     memo.clear(); // a write can change anything
+    dataChangedAt = Date.now();
+    p.then(() => { memo.clear(); dataChangedAt = Date.now(); }, () => {});
   }
   return p;
 }
@@ -337,6 +341,16 @@ export function toast(msg, ms = 2600) {
 
 // ── Sheets ───────────────────────────────────────────────────────────────
 /** openSheet({title, sub, body, actions:[{label, kind, onclick}], wide}) → {el, close, body} */
+// Open sheets, innermost last. One popstate listener closes only the top one,
+// so closing a sheet opened from another sheet doesn't close both.
+const sheetStack = [];
+let skipPops = 0;
+window.addEventListener("popstate", () => {
+  if (skipPops) { skipPops--; return; }
+  const top = sheetStack[sheetStack.length - 1];
+  if (top) top.dismiss();
+});
+
 export function openSheet({ title, sub, body, actions, wide, onClose }) {
   const bodyEl = h("div.sheet__body", body);
   const closeBtn = h("button.icon-btn", { type: "button", "aria-label": "Close" }, icon("x"));
@@ -348,22 +362,30 @@ export function openSheet({ title, sub, body, actions, wide, onClose }) {
       h("button.btn", { type: "button", class: a.kind === "quiet" ? "btn--quiet" : a.kind === "danger" ? "btn--danger" : "", onclick: a.onclick, id: a.id }, a.label))) : null);
   document.body.appendChild(dlg);
   let closed = false;
-  const close = () => {
+  const entry = {};
+  // Close without touching history (the back button already popped our entry)
+  entry.dismiss = () => {
     if (closed) return;
     closed = true;
+    const i = sheetStack.indexOf(entry);
+    if (i >= 0) sheetStack.splice(i, 1);
     try { dlg.close(); } catch (e) { /* already closed */ }
     dlg.remove();
-    window.removeEventListener("popstate", onPop);
-    if (history.state && history.state.sheet) history.back();
     if (onClose) onClose();
   };
-  const onPop = () => { if (!closed) { closed = true; dlg.close(); dlg.remove(); window.removeEventListener("popstate", onPop); if (onClose) onClose(); } };
+  const close = () => {
+    if (closed) return;
+    entry.dismiss();
+    // Drop the history entry this sheet pushed, without the resulting
+    // popstate closing the sheet underneath
+    if (history.state && history.state.sheet) { skipPops++; history.back(); }
+  };
   closeBtn.addEventListener("click", close);
   dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
   dlg.addEventListener("click", (e) => { if (e.target === dlg) close(); });
   // Back button / swipe-back closes the sheet instead of leaving the tab
   history.pushState({ sheet: true }, "");
-  window.addEventListener("popstate", onPop);
+  sheetStack.push(entry);
   dlg.showModal();
   return { el: dlg, body: bodyEl, close };
 }

@@ -11,6 +11,8 @@
   var loadedDay = new Date().toDateString();
   var userTheme = document.documentElement.getAttribute("data-theme");
   var lastOk = null;
+  var lastError = false;   // last refresh failed: keep saying so until one works
+  var reloading = false;
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
@@ -126,6 +128,7 @@
 
   function updateSync() {
     var s = $("sgdSync");
+    if (lastError) { s.textContent = "Can't reach Stride. Retrying…"; s.className = "sgd-sync is-stale"; return; }
     if (!lastOk) { s.textContent = "Loading…"; return; }
     var m = Math.round((new Date() - lastOk) / 60000);
     s.textContent = m < 1 ? "Updated just now" : "Updated " + m + " min ago";
@@ -135,13 +138,20 @@
   function load() {
     return fetch("/api/display", { credentials: "same-origin" })
       .then(function (r) { if (!r.ok) throw new Error(r.status); return r.json(); })
-      .then(render)
-      .catch(function () { var s = $("sgdSync"); s.textContent = "Can't reach Stride. Retrying…"; s.className = "sgd-sync is-stale"; });
+      .then(function (d) { lastError = false; render(d); updateSync(); })
+      .catch(function () { lastError = true; updateSync(); });
   }
 
   function tick() {
     var now = new Date();
-    if (now.toDateString() !== loadedDay) { location.reload(); return; }   // new day: start fresh
+    // New day: start fresh, but only once the server answers. A reload while
+    // Stride or Wi-Fi is down leaves Safari on an error page that never retries.
+    if (now.toDateString() !== loadedDay && !reloading) {
+      reloading = true;
+      fetch("/api/version", { credentials: "same-origin", cache: "no-store" })
+        .then(function (r) { if (r.ok) location.reload(); else reloading = false; })
+        .catch(function () { reloading = false; });
+    }
     $("sgdClock").textContent = now.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     var night = now.getHours() >= NIGHT_START || now.getHours() < NIGHT_END;
     var html = document.documentElement;

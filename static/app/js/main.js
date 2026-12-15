@@ -1,5 +1,5 @@
 /* Stride shell: routing, top bar, settings, guide. */
-import { $, $$, h, api, icon, openSheet, setGuideOpener, setTheme, getTheme, seg, toast, forget, clear } from "./core.js";
+import { $, $$, h, api, icon, openSheet, setGuideOpener, setTheme, getTheme, seg, toast, forget, clear, dataChangedAt } from "./core.js";
 import { GUIDE, GUIDE_ORDER } from "./guide.js";
 
 const VIEWS = {
@@ -12,6 +12,8 @@ const VIEWS = {
 // Old deep links (iPad display, bookmarks) → new sections
 const ALIASES = { overview: "today", recovery: "health", performance: "runs", analytics: "train", meals: "fuel", info: "today" };
 const mounted = new Map();
+const mountedAt = new Map();
+const STALE_MS = 5 * 60 * 1000;   // re-render a tab shown again after this long
 let current = null;
 
 function route() {
@@ -34,8 +36,19 @@ async function show(name) {
   document.title = name === "today" ? "Stride" : `${VIEWS[name].title} · Stride`;
   window.scrollTo({ top: 0 });
   const root = $(`#view-${name}`);
+  const mod = mounted.get(name);
+  if (mod && mod.mount) {
+    // Re-render a tab whose data changed elsewhere (a plan edit, a sync) or went stale
+    const at = mountedAt.get(name) || 0;
+    if (at < dataChangedAt || Date.now() - at > STALE_MS) {
+      mountedAt.set(name, Date.now());
+      if (Date.now() - at > STALE_MS) forget();
+      clear(root); mod.mount(root);
+    }
+  }
   if (!mounted.has(name)) {
     mounted.set(name, true);
+    mountedAt.set(name, Date.now());
     try {
       const mod = await VIEWS[name].load();
       mounted.set(name, mod);
@@ -52,9 +65,14 @@ async function show(name) {
 export function refreshAll() {
   forget();
   for (const [name, mod] of mounted) {
-    if (mod && mod.mount) { const root = $(`#view-${name}`); clear(root); mod.mount(root); }
+    if (mod && mod.mount) { const root = $(`#view-${name}`); clear(root); mountedAt.set(name, Date.now()); mod.mount(root); }
   }
 }
+
+// Coming back to the app after a while: re-check the visible tab
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && current) { const name = current; current = null; show(name); }
+});
 
 // ── Guide ────────────────────────────────────────────────────────────────
 function openGuide(key) {
@@ -84,12 +102,14 @@ async function refreshData(btn) {
   if (btn) btn.disabled = true;
   toast("Refreshing from Strava, Garmin and Runna…", 6000);
   try {
-    await Promise.allSettled([
+    const results = await Promise.allSettled([
       api("/api/cache/clear", { method: "POST" }),
       api("/api/garmin/sync?days=3", { method: "POST" }),
     ]);
     await api("/api/plan/refresh", { method: "POST" }).catch(() => {});
     refreshAll();
+    const failed = results.find((r) => r.status === "rejected" || (r.value && r.value.error));
+    if (failed) throw (failed.reason || failed.value);
     toast("Up to date");
   } catch (e) {
     toast("Refresh failed: " + ((e && e.error) || "try again"));

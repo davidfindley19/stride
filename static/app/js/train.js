@@ -38,7 +38,8 @@ async function renderPlan(el, root) {
   try {
     [w, dropped] = await Promise.all([api("/api/plan/week?rolling=1", { fresh: true }), api("/api/plan/dropped", { fresh: true }).catch(() => ({ dropped: [] }))]);
   } catch (e) { clear(el, errorState(e, () => renderPlan(el, root))); return; }
-  const reload = () => { renderPlan(el, root); loadDigest(digest, true); };
+  // renderPlan builds a fresh digest box and loads it (cached unless the week changed)
+  const reload = () => renderPlan(el, root);
   const refreshBtn = h("button.icon-btn", { type: "button", "aria-label": "Re-pull Runna and rebuild the week", title: "Re-pull Runna and rebuild the week" }, icon("refresh"));
   refreshBtn.addEventListener("click", async () => {
     refreshBtn.classList.add("is-spinning"); refreshBtn.disabled = true;
@@ -203,7 +204,8 @@ async function renderZones(el, weeks) {
   let z;
   try { z = await api(`/api/hr/zones?weeks=${weeks}`); } catch (e) { return body(el, errorState(e)); }
   const ok = z.easy_pct >= 75, mid = z.easy_pct >= 60;
-  const verdict = ok ? ["On target", "pill--good"] : mid ? ["A bit hard", "pill--warn"] : ["Too hard", "pill--bad"];
+  const verdict = z.easy_pct == null ? ["No HR data", ""]
+    : ok ? ["On target", "pill--good"] : mid ? ["A bit hard", "pill--warn"] : ["Too hard", "pill--bad"];
   const total = z.zones.reduce((a, x) => a + x.minutes, 0) || 1;
   const bySport = Object.entries(z.by_sport || {}).filter(([, m]) => m.reduce((a, b) => a + b, 0) >= 15);
   body(el,

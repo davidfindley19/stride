@@ -345,12 +345,14 @@ def compute_stats(runs):
 
     sorted_weeks = sorted(weeks.items(), reverse=True)[:8]
     weekly_table = []
+    this_monday = (datetime.now().date() - timedelta(days=datetime.now().weekday())).strftime("%Y-%m-%d")
     for wkey, wdata in sorted_weeks:
         dt = datetime.strptime(wkey, "%Y-%m-%d")
         td = sum(r["distance"] for r in wdata["runs"])
         tt = sum(r.get("moving_time",0) for r in wdata["runs"])
         weekly_table.append({
             "week":  dt.strftime("%b %d"), "runs": len(wdata["runs"]),
+            "is_current": wkey == this_monday,
             "miles": round(wdata["miles"],1), "time": s_to_hms(wdata["time"]),
             "pace":  mps_to_pace(td/tt) if td>0 and tt>0 else "—",
             "elev":  ft(wdata["elev"]),

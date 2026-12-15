@@ -95,6 +95,7 @@ function openRun(runId){
   fetch(`/api/run/${runId}`)
     .then(async r=>{
       const text=await r.text();
+      if(runId!==currentRunId)return;   // a newer run was opened meanwhile
       let data;
       try{data=JSON.parse(text);}
       catch(e){
@@ -271,7 +272,7 @@ function renderOverviewCharts(){
   ].forEach(p=>{const el=document.createElement('div');el.className='pr-item';if(p.title)el.title=p.title;el.innerHTML=`<div class="pr-type">${p.label}</div><div class="pr-val">${p.val}</div><div class="pr-det">${esc(p.det)}</div>`;if(p.id)el.onclick=()=>openRun(p.id);else el.style.cursor='default';pg.appendChild(el);});
 
   const wb=document.getElementById('wkBody');
-  d.weekly_table.forEach((w,i)=>{const tr=document.createElement('tr');const lid=w.run_ids&&w.run_ids.length>0?w.run_ids[w.run_ids.length-1]:null;if(lid){tr.className='clickable';tr.onclick=()=>openRun(lid);}tr.innerHTML=`<td>${w.week} ${i===0?'<span class="bk bkb">now</span>':''}</td><td class="tn">${w.runs}</td><td><span class="bk bkg">${w.miles} mi</span></td><td class="tn">${w.pace}</td><td class="tn">${w.time}</td><td class="tn">${w.elev>0?w.elev+' ft':'—'}</td>`;wb.appendChild(tr);});
+  d.weekly_table.forEach((w,i)=>{const tr=document.createElement('tr');const lid=w.run_ids&&w.run_ids.length>0?w.run_ids[w.run_ids.length-1]:null;if(lid){tr.className='clickable';tr.onclick=()=>openRun(lid);}tr.innerHTML=`<td>${w.week} ${w.is_current?'<span class="bk bkb">now</span>':''}</td><td class="tn">${w.runs}</td><td><span class="bk bkg">${w.miles} mi</span></td><td class="tn">${w.pace}</td><td class="tn">${w.time}</td><td class="tn">${w.elev>0?w.elev+' ft':'—'}</td>`;wb.appendChild(tr);});
 
   const rb=document.getElementById('rcBody');
   const isMobile=window.innerWidth<=768;
@@ -502,8 +503,8 @@ function showWeekPopover(weekLabel, week, allData){
   runDetails.forEach(r=>{
     const row=document.createElement('div');
     row.style.cssText='display:flex;justify-content:space-between;align-items:center;padding:8px;border-radius:2px;cursor:pointer;border-bottom:1px solid var(--inset)';
-    row.innerHTML='<span style="font-size:.78rem;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px">'+r.name+'</span>'
-      +'<span style="font-size:.75rem;color:var(--orange);margin-left:8px;white-space:nowrap">'+r.miles+' mi &nbsp; '+r.pace+'/mi</span>';
+    row.innerHTML='<span style="font-size:.78rem;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:180px">'+esc(r.name)+'</span>'
+      +'<span style="font-size:.75rem;color:var(--orange);margin-left:8px;white-space:nowrap">'+esc(r.miles)+' mi &nbsp; '+esc(r.pace)+'/mi</span>';
     row.addEventListener('mouseover',()=>{row.style.background='var(--inset)';});
     row.addEventListener('mouseout',()=>{row.style.background='';});
     row.addEventListener('click',()=>{closePopover();openRun(r.id);});
@@ -636,7 +637,7 @@ function escHtml(str) {
 
 function fmtEntryDuration(sec) {
   if (!sec) return '';
-  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  const total = Math.round(sec / 60), h = Math.floor(total / 60), m = total % 60;   // no "1h 60m"
   return h ? h + 'h ' + m + 'm' : m + ' min';
 }
 
@@ -760,7 +761,7 @@ function renderFuelDetail(day) {
           <div style="font-family:var(--sans);font-size:1rem;font-weight:700;color:${dotColor}">${t.label}</div>
           <div style="font-size:.65rem;color:${sourceColor}">${sourceLabel}</div>
         </div>
-        <div style="font-size:.7rem;color:var(--muted)">${day.display_date}${day.run_name ? ' · ' + day.run_name : ''}${day.run_miles > 0 ? ' · ' + day.run_miles + ' mi' : ''}</div>
+        <div style="font-size:.7rem;color:var(--muted)">${day.display_date}${day.run_name ? ' · ' + esc(day.run_name) : ''}${day.run_miles > 0 ? ' · ' + day.run_miles + ' mi' : ''}</div>
       </div>
       <div style="text-align:right">
         <div style="font-family:var(--sans);font-size:1.4rem;font-weight:700;color:var(--orange)">${m.calories}</div>
@@ -1219,7 +1220,7 @@ async function loadWeightChart() {
     canvas.style.display = 'block';
 
     const labels = entries.map(function(e) {
-      const d = new Date(e.date);
+      const d = new Date(e.date + 'T12:00:00');   // local noon, not UTC midnight (the day before here)
       return (d.getMonth()+1) + '/' + d.getDate();
     });
     const weights = entries.map(function(e) { return e.weight; });
@@ -1307,7 +1308,8 @@ async function logWeight() {
   const val = parseFloat(input.value);
   if (!val || val < 100 || val > 400) { input.style.borderColor = 'var(--red)'; return; }
   input.style.borderColor = 'var(--border2)';
-  const today = new Date().toISOString().split('T')[0];
+  const n = new Date();   // local date: toISOString() is already tomorrow in the evening
+  const today = n.getFullYear() + '-' + String(n.getMonth()+1).padStart(2,'0') + '-' + String(n.getDate()).padStart(2,'0');
   await fetch('/api/weight/history', {
     method: 'POST',
     headers: {'Content-Type':'application/json'},
