@@ -9,7 +9,7 @@
     overview: { label: "Overview", tabs: [["overview", "Overview"]] },
     train:    { label: "Train",    tabs: [["train", "Train"]] },
     fuel:     { label: "Fuel",     tabs: [["fuel", "Fuel plan"], ["meals", "Meals"]] },
-    stats:    { label: "Stats",    tabs: [["performance", "Performance"], ["analytics", "Analytics"]] }
+    stats:    { label: "Stats",    tabs: [["performance", "Performance"], ["recovery", "Recovery"], ["analytics", "Analytics"]] }
   };
   var TAB_LABEL = { info: "Guide" };
   var TAB_GROUP = {};
@@ -120,6 +120,13 @@
           detail = p && (p.title || p.name) ? "Suggested Peloton: " + (p.title || p.name) : "No run scheduled.";
         }
         setText("sgTodayTitle", title);
+        heroFromPlan();
+        if (window.StrideReady) {
+          // Tell the brief whether this is a plan or something already done
+          var label = today.source === "strava" ? "Already completed today (Strava): " + title + (today.run_miles ? ", " + today.run_miles + " mi" : "")
+                    : today.source === "runna" ? "Runna: " + title : null;
+          window.StrideReady.load(label);
+        }
         setText("sgTodayDetail", detail);
 
         setText("sgTodayCal", fmt(pick(today, ["calories", "kcal", "cal", "calories_target"])));
@@ -131,7 +138,33 @@
         setText("sgTodayType", "Today");
         setText("sgTodayTitle", "Plan unavailable");
         setText("sgTodayDetail", "Connect Google Calendar in Fuel to pull today's Runna workout.");
+        if (window.StrideReady) window.StrideReady.load(null);
       });
+  }
+
+  // The winter plan is the source of truth for what today is about: lead with
+  // what's left to do today, or what was done, and keep fuel's macros below.
+  function heroFromPlan() {
+    fetch("/api/plan/week", { credentials: "same-origin" })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (ws) {
+        if (!ws) return;
+        var day = (ws.days || []).filter(function (d) { return d.is_today; })[0];
+        if (!day || (!day.sessions.length && !day.extras.length)) return;
+        var left = day.sessions.filter(function (s) { return s.status === "today"; });
+        var done = day.sessions.filter(function (s) { return s.status === "done" || s.status === "swapped"; });
+        var fmt = function (m) { return m >= 60 ? Math.floor(m / 60) + "h " + String(m % 60).padStart(2, "0") + "m" : m + " min"; };
+        if (left.length) {
+          setText("sgTodayTitle", left[0].title);
+          var d1 = fmt(left[0].minutes) + (left[0].key ? " · key session" : "");
+          if (done.length) d1 += " · already done: " + done.map(function (s) { return s.title; }).join(", ");
+          setText("sgTodayDetail", d1);
+        } else if (done.length) {
+          var a = done[0].actual || {};
+          setText("sgTodayTitle", done[0].title + " ✓");
+          setText("sgTodayDetail", "Done" + (a.minutes ? " · " + fmt(a.minutes) : "") + (a.time ? " at " + a.time : "") + (day.sessions.length > done.length ? "" : " · today's plan is complete"));
+        }
+      }).catch(function () {});
   }
 
   // ---------- Charts: follow the theme where dashboard.js doesn't set colors ----------
@@ -178,6 +211,10 @@
 
     sync();
     loadToday();
+
+    // Deep links such as /#train or /#recovery (used by the iPad display)
+    var hashTab = (location.hash || "").replace("#", "");
+    if (hashTab && document.getElementById("tab-" + hashTab)) setTimeout(function () { go(hashTab); }, 0);
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);

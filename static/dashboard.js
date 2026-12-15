@@ -35,13 +35,29 @@ function mk(id,type,labels,datasets,ov={}){
   const c=new Chart(el,{type,data:{labels,datasets},options:deep(CD,ov)});
   el._chart=c;return c;
 }
-function pFmt(s){return s?`${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`:'—';}
+function pFmt(s){if(!s)return '—';s=Math.round(s);return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;}
+function plural(n,word){return `${n} ${word}${n===1?'':'s'}`;}
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+// Pace axis (seconds per mile): faster at the top, ticks on clean 15/30/60s steps.
+// The shared defaults start every y axis at zero, which scrambles a reversed
+// pace axis (5:00, 3:20, 6:40...), so pace charts must use this.
+function paceY(values,extra={},robust=false){
+  const v=(values||[]).filter(x=>x!=null&&isFinite(x));
+  let lo=v.length?Math.min(...v):300, hi=v.length?Math.max(...v):900;
+  if(robust&&v.length>20){   // stream data: ignore stops and GPS blips at the edges
+    const sv=v.slice().sort((a,b)=>a-b), q=p=>sv[Math.min(sv.length-1,Math.floor(p*sv.length))];
+    lo=q(.02); hi=q(.97);
+  }
+  const span=Math.max(hi-lo,30), step=span>600?120:span>240?60:span>90?30:15;
+  return deep({reverse:true,beginAtZero:false,min:Math.floor((lo-step/2)/step)*step,max:Math.ceil((hi+step/2)/step)*step,
+    grid:{color:P.grid},ticks:{stepSize:step,color:P.tick,font:{family:_FONT,size:10},callback:x=>pFmt(x)}},extra);
+}
 
 // ── Cache refresh ────────────────────────────────────────────────────────────
 async function refreshData(){
   const btn=document.getElementById('refreshBtn');
   btn.textContent='...';btn.disabled=true;
-  await fetch('/api/cache/clear');
+  await fetch('/api/cache/clear',{method:'POST'});
   window._perfLoaded=false;
   window._fuelLoaded=false;
   window._trainLoaded=false;
@@ -51,14 +67,13 @@ async function refreshData(){
 }
 
 // ── Tabs ────────────────────────────────────────────────────────────────────
-const tabNames={'overview':'Overview','performance':'Performance','info':'Guide','fuel':'Fuel','train':'Train','meals':'Meals','analytics':'Analytics'};
+const tabNames={'overview':'Overview','performance':'Performance','recovery':'Recovery','info':'Guide','fuel':'Fuel','train':'Train','meals':'Meals','analytics':'Analytics'};
 function switchTab(name){
   document.querySelectorAll('.tab').forEach(t=>t.classList.toggle('active',t.dataset.tab===name));
   document.querySelectorAll('.tab-page').forEach(p=>p.classList.toggle('active',p.id==='tab-'+name));
-  document.getElementById('tabBread').textContent=tabNames[name]||name;
+  const bread=document.getElementById('tabBread'); if(bread) bread.textContent=tabNames[name]||name;
   if(name==='performance' && !window._perfLoaded) loadPerformance();
   if(name==='fuel' && !window._fuelLoaded){ window._fuelLoaded=true; loadFuel(); }
-  if(name==='train' && !window._trainLoaded){ window._trainLoaded=true; loadTrain(); }
   if(name==='meals' && !window._mealsLoaded){ window._mealsLoaded=true; loadMeals(); }
   if(name==='analytics' && !window._analyticsLoaded){ window._analyticsLoaded=true; loadAnalytics(); }
 }
@@ -108,54 +123,75 @@ function closeDrawer(fromPopState){
 window.addEventListener('popstate', e=>{
   if(!e.state || !e.state.drawerOpen) closeDrawer(true);
 });
+const HRZ_NAMES=['Warm-up','Easy','Aerobic','Threshold','Maximum'];
+function zoneBlock(tr){
+  const zm=tr.zone_minutes, f=tr.hr_floors||[];
+  if(!zm||!zm.some(x=>x>0)){
+    if(!tr.avg_hr) return '';
+    return `<div class="sg-dz"><div class="sg-dz__head"><span class="t-label">Heart rate</span><span class="t-sub">avg ${Math.round(tr.avg_hr)} bpm · ${tr.intensity_pct}% of max ${tr.hr_max||''}</span></div><p class="t-sub" style="margin:4px 0 0">No zone timers for this run (no matching Garmin activity).</p></div>`;
+  }
+  const total=zm.reduce((a,b)=>a+b,0)||1;
+  const ranges=f.map((v,i)=>i<4?`${v}–${f[i+1]-1}`:`${v}+`);
+  const easy=Math.round((zm[0]+zm[1])/total*100);
+  return `<div class="sg-dz">
+    <div class="sg-dz__head"><span class="t-label">Time in heart-rate zones</span><span class="t-sub">${easy}% easy (Z1–2)</span></div>
+    <div class="sg-dz__bar" role="img" aria-label="${zm.map((m,i)=>`Zone ${i+1}: ${Math.round(m)} minutes`).join(', ')}">${zm.map((m,i)=>m>0?`<span class="hrz-${i+1}" style="flex:${m}" title="Z${i+1} ${HRZ_NAMES[i]}: ${Math.round(m)} min"></span>`:'').join('')}</div>
+    <ul class="sg-dz__legend">${zm.map((m,i)=>`<li><span class="sg-dz__sw hrz-${i+1}"></span><span>Z${i+1} ${HRZ_NAMES[i]}</span><b>${m>=1?Math.round(m)+' min':m>0?'<1 min':'—'}</b>${ranges[i]?`<em>${ranges[i]}</em>`:''}</li>`).join('')}</ul>
+  </div>`;
+}
+function teCell(label,v,sub){
+  return `<div class="t-cell"><div class="t-label">${label}</div><div class="t-val">${v??'—'}</div><div class="t-sub">${sub||''}</div></div>`;
+}
 function renderDrawer(data){
   const s=data.summary,st=data.streams,tr=s.training;
   document.getElementById('drawerTitle').textContent=s.name;
-  const zColors=[P.blue,P.green,P.yellow,P.orange,P.red];
-  let iLabel='—',iClass='or';
-  if(tr.intensity_pct){const p=tr.intensity_pct;if(p<60){iLabel='Easy';iClass='gr';}else if(p<70){iLabel='Aerobic';iClass='bl';}else if(p<80){iLabel='Tempo';iClass='or';}else if(p<90){iLabel='Threshold';iClass='or';}else{iLabel='Max';iClass='rd';}}
   const hasPace=st.pace&&st.pace.length>0,hasHR=st.hr&&st.hr.length>0,hasElev=st.elevation&&st.elevation.length>0,hasMap=st.latlng&&st.latlng.length>1,hasSplits=s.splits&&s.splits.length>0;
+  const garmin=tr.load_source==='garmin';
+  const teSub=v=>v==null?'':v<1?'No benefit':v<2?'Minor':v<3?'Maintaining':v<4?'Improving':v<5?'Highly improving':'Overreaching';
+  const unit=(v,u)=>v!=='—'&&v!=null?`${v}${u}`:'—';
   document.getElementById('drawerBody').innerHTML=`
     <div id="runMap"></div>
-    <div style="margin-bottom:8px"><div style="font-size:.72rem;color:var(--muted)">${s.date} · ${s.time_start}</div>
-      <div style="display:flex;gap:8px;margin-top:4px"><a href="${s.strava_url}" target="_blank" class="strava-link"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M15.387 17.944l-2.089-4.116h-3.065L15.387 24l5.15-10.172h-3.066m-7.008-5.599l2.836 5.598h4.172L10.463 0l-7 13.828h4.169"/></svg>View on Strava</a></div></div>
+    <div class="sg-dmeta"><div class="t-sub">${esc(s.date)} · ${esc(s.time_start)}${tr.te_label?` · <b>${esc(tr.te_label)}</b>`:''}</div>
+      <a href="${s.strava_url}" target="_blank" rel="noopener" class="strava-link"><svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15.387 17.944l-2.089-4.116h-3.065L15.387 24l5.15-10.172h-3.066m-7.008-5.599l2.836 5.598h4.172L10.463 0l-7 13.828h4.169"/></svg>View on Strava</a></div>
     <div class="meta-grid">
-      <div class="meta-cell"><div class="meta-label">Distance</div><div class="meta-val or">${s.miles} mi</div></div>
-      <div class="meta-cell"><div class="meta-label">Avg Pace</div><div class="meta-val">${s.avg_pace}/mi</div></div>
-      <div class="meta-cell"><div class="meta-label">Moving Time</div><div class="meta-val">${s.moving_time}</div></div>
-      <div class="meta-cell"><div class="meta-label">Elev Gain</div><div class="meta-val gr">${s.elev_gain} ft</div></div>
-      <div class="meta-cell"><div class="meta-label">Avg HR</div><div class="meta-val rd">${s.avg_hr}${s.avg_hr!=='—'?' bpm':''}</div></div>
-      <div class="meta-cell"><div class="meta-label">Max HR</div><div class="meta-val rd">${s.max_hr}${s.max_hr!=='—'?' bpm':''}</div></div>
-      <div class="meta-cell"><div class="meta-label">Cadence</div><div class="meta-val">${s.cadence}${s.cadence!=='—'?' spm':''}</div></div>
-      <div class="meta-cell"><div class="meta-label">Calories</div><div class="meta-val">${s.calories}${typeof s.calories==='number'?' cal':''}</div></div>
+      <div class="meta-cell"><div class="meta-label">Distance</div><div class="meta-val">${s.miles} mi</div></div>
+      <div class="meta-cell"><div class="meta-label">Avg pace</div><div class="meta-val">${s.avg_pace}/mi</div></div>
+      <div class="meta-cell"><div class="meta-label">Moving time</div><div class="meta-val">${s.moving_time}</div></div>
+      <div class="meta-cell"><div class="meta-label">Elevation gain</div><div class="meta-val">${s.elev_gain} ft</div></div>
+      <div class="meta-cell"><div class="meta-label">Avg HR</div><div class="meta-val">${unit(s.avg_hr,' bpm')}</div></div>
+      <div class="meta-cell"><div class="meta-label">Max HR</div><div class="meta-val">${unit(s.max_hr,' bpm')}</div></div>
+      <div class="meta-cell"><div class="meta-label">Cadence</div><div class="meta-val">${unit(s.cadence,' spm')}</div></div>
+      <div class="meta-cell"><div class="meta-label">${tr.stride_cm?'Stride length':'Calories'}</div><div class="meta-val">${tr.stride_cm?(tr.stride_cm/100).toFixed(2)+' m':unit(s.calories,typeof s.calories==='number'?' cal':'')}</div></div>
     </div>
-    <div style="font-size:.62rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:6px">Training Effect</div>
+    <div class="sg-dsec">Training effect</div>
     <div class="training-block">
-      <div class="t-cell"><div class="t-label">Training Load</div><div class="t-val">${tr.training_load||'—'}</div><div class="t-sub">TRIMP score</div></div>
-      <div class="t-cell"><div class="t-label">Suffer Score</div><div class="t-val">${tr.suffer_score||'—'}</div><div class="t-sub">Strava relative effort</div></div>
-      <div class="t-cell"><div class="t-label">Intensity</div><div class="t-val ${iClass}">${tr.intensity_pct?tr.intensity_pct+'%':'—'}</div><div class="t-sub">${iLabel}</div>
-        <div class="zone-bar">${zColors.map((c,i)=>`<div class="zs" style="flex:1;background:${i<(tr.intensity_pct?Math.ceil(tr.intensity_pct/20):0)?c:P.track}"></div>`).join('')}</div></div>
+      ${teCell('Training load',tr.training_load,garmin?'Garmin load':'Estimated (TRIMP)')}
+      ${garmin?teCell('Aerobic',tr.aerobic_te!=null?tr.aerobic_te.toFixed(1):null,teSub(tr.aerobic_te)):teCell('Relative effort',tr.suffer_score,'Strava')}
+      ${garmin?teCell('Anaerobic',tr.anaerobic_te!=null?tr.anaerobic_te.toFixed(1):null,teSub(tr.anaerobic_te)):teCell('Intensity',tr.intensity_pct?tr.intensity_pct+'%':null,'avg HR % of max')}
     </div>
+    ${zoneBlock(tr)}
     ${hasPace||hasHR||hasElev?`
-    <div style="font-size:.62rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:6px">Data Over Distance</div>
+    <div class="sg-dsec">Over distance</div>
     <div class="stream-charts">
       ${hasPace?`<div class="sc-panel"><div class="sc-title">Pace /mi</div><div class="sc-wrap"><canvas id="dPaceChart"></canvas></div></div>`:''}
       ${hasHR?`<div class="sc-panel"><div class="sc-title">Heart Rate (bpm)</div><div class="sc-wrap"><canvas id="dHRChart"></canvas></div></div>`:''}
-      ${hasElev?`<div class="sc-panel" style="grid-column:span 2"><div class="sc-title">Elevation (ft)</div><div class="sc-wrap"><canvas id="dElevChart"></canvas></div></div>`:''}
+      ${hasElev?`<div class="sc-panel sc-panel--wide"><div class="sc-title">Elevation (ft)</div><div class="sc-wrap"><canvas id="dElevChart"></canvas></div></div>`:''}
     </div>`:''}
     ${hasSplits?`
-    <div style="font-size:.62rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin-bottom:6px">Mile Splits</div>
-    <div class="splits-panel"><table class="dt"><thead><tr><th>Mile</th><th>Pace /mi</th><th>HR</th><th>Elev Δ</th></tr></thead><tbody>
-      ${s.splits.map(sp=>`<tr><td>${sp.split}</td><td class="tn">${sp.pace}</td><td class="tn">${sp.hr!=='—'?sp.hr+' bpm':'—'}</td><td class="tn" style="color:${sp.elev>0?'var(--green)':sp.elev<0?'var(--red)':'var(--muted)'}">${sp.elev>0?'+':''}${sp.elev} ft</td></tr>`).join('')}
+    <div class="sg-dsec">Splits</div>
+    <div class="splits-panel"><table class="dt"><thead><tr><th>${s.split_unit==='km'?'Km':'Mile'}</th><th>Pace /mi</th><th>HR</th><th>Elev Δ</th></tr></thead><tbody>
+      ${s.splits.map(sp=>`<tr><td>${sp.split}</td><td class="tn">${sp.pace}</td><td class="tn">${sp.hr!=='—'?sp.hr+' bpm':'—'}</td><td class="tn">${sp.elev>0?'+':''}${sp.elev} ft</td></tr>`).join('')}
     </tbody></table></div>`:''}`;
   requestAnimationFrame(()=>{
     if(hasMap){
-      drawerMap=L.map('runMap',{zoomControl:true,attributionControl:false});
-      L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',{maxZoom:19}).addTo(drawerMap);
+      drawerMap=L.map('runMap',{zoomControl:true,attributionControl:true});
+      drawerMap.attributionControl.setPrefix(false);
+      // CARTO basemaps now require an API key; OpenStreetMap tiles don't (attribution required)
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>'}).addTo(drawerMap);
       const line=L.polyline(st.latlng,{color:P.orange,weight:3,opacity:.9}).addTo(drawerMap);
       if(st.latlng.length>0){
-        const si=L.divIcon({className:'',html:'<div style="width:10px;height:10px;border-radius:50%;background:var(--green);border:2px solid #fff"></div>'});
-        const ei=L.divIcon({className:'',html:'<div style="width:10px;height:10px;border-radius:50%;background:var(--red);border:2px solid #fff"></div>'});
+        const si=L.divIcon({className:'',html:'<div class="sg-pin sg-pin--start" title="Start"></div>'});
+        const ei=L.divIcon({className:'',html:'<div class="sg-pin sg-pin--end" title="Finish"></div>'});
         L.marker(st.latlng[0],{icon:si}).addTo(drawerMap);
         L.marker(st.latlng[st.latlng.length-1],{icon:ei}).addTo(drawerMap);
       }
@@ -165,9 +201,9 @@ function renderDrawer(data){
     }
     const dLabels=st.distance.map(d=>d.toFixed(1));
     const so=deep({scales:{x:{ticks:{callback:(_,i)=>i%Math.ceil(dLabels.length/6)===0?dLabels[i]+'mi':'',font:{size:9}},grid:{color:P.grid}},y:{grid:{color:P.grid},ticks:{font:{size:9}}}}},{});
-    if(hasPace&&document.getElementById('dPaceChart')){const c=mk('dPaceChart','line',dLabels,[{data:st.pace,borderColor:P.orange,backgroundColor:'rgba(255,149,0,.08)',borderWidth:1.5,fill:true,tension:0.3,pointRadius:0,spanGaps:true}],deep(so,{scales:{y:{reverse:true,ticks:{callback:v=>v?pFmt(v):''}}}},{plugins:{tooltip:{callbacks:{label:ctx=>ctx.parsed.y?` ${pFmt(ctx.parsed.y)}/mi`:''}}}}));if(c)drawerCharts.push(c);}
-    if(hasHR&&document.getElementById('dHRChart')){const c=mk('dHRChart','line',dLabels,[{data:st.hr,borderColor:P.red,backgroundColor:'rgba(255,59,48,.08)',borderWidth:1.5,fill:true,tension:0.3,pointRadius:0,spanGaps:true}],so);if(c)drawerCharts.push(c);}
-    if(hasElev&&document.getElementById('dElevChart')){const c=mk('dElevChart','line',dLabels,[{data:st.elevation,borderColor:P.green,backgroundColor:'rgba(52,199,89,.12)',borderWidth:1.5,fill:true,tension:0.3,pointRadius:0,spanGaps:true}],so);if(c)drawerCharts.push(c);}
+    if(hasPace&&document.getElementById('dPaceChart')){const c=mk('dPaceChart','line',dLabels,[{data:st.pace,borderColor:P.orange,backgroundColor:'rgba(255,149,0,.08)',borderWidth:1.5,fill:true,tension:0.3,pointRadius:0,spanGaps:true}],deep(so,{scales:{y:paceY(st.pace,{ticks:{font:{size:9}}},true)},plugins:{tooltip:{callbacks:{label:ctx=>ctx.parsed.y?` ${pFmt(ctx.parsed.y)}/mi`:''}}}}));if(c)drawerCharts.push(c);}
+    if(hasHR&&document.getElementById('dHRChart')){const c=mk('dHRChart','line',dLabels,[{data:st.hr,borderColor:P.red,backgroundColor:'rgba(255,59,48,.08)',borderWidth:1.5,fill:true,tension:0.3,pointRadius:0,spanGaps:true}],deep(so,{scales:{y:{beginAtZero:false}},plugins:{tooltip:{callbacks:{label:ctx=>` ${ctx.parsed.y} bpm`}}}}));if(c)drawerCharts.push(c);}
+    if(hasElev&&document.getElementById('dElevChart')){const c=mk('dElevChart','line',dLabels,[{data:st.elevation,borderColor:P.tick,backgroundColor:_dark()?'rgba(152,152,159,.18)':'rgba(108,108,112,.12)',borderWidth:1.5,fill:true,tension:0.3,pointRadius:0,spanGaps:true}],deep(so,{scales:{y:{beginAtZero:false}},plugins:{tooltip:{callbacks:{label:ctx=>` ${ctx.parsed.y} ft`}}}}));if(c)drawerCharts.push(c);}
   });
 }
 
@@ -181,13 +217,13 @@ async function load(){
   document.getElementById('s-wk-mi').textContent=t.week.miles+' mi';
   document.getElementById('s-wk-sub').textContent=`${t.week.runs} run${t.week.runs!==1?'s':''} · ${t.week.time}`;
   document.getElementById('s-mo-mi').textContent=t.month.miles+' mi';
-  document.getElementById('s-mo-sub').textContent=`${t.month.runs} runs · ${t.month.time}`;
+  document.getElementById('s-mo-sub').textContent=`${plural(t.month.runs,'run')} · ${t.month.time}`;
   document.getElementById('s-yr-mi').textContent=t.year.miles+' mi';
-  document.getElementById('s-yr-sub').textContent=`${t.year.runs} runs · ${t.year.time}`;
+  document.getElementById('s-yr-sub').textContent=`${plural(t.year.runs,'run')} · ${t.year.time}`;
   document.getElementById('s-at-mi').textContent=t.all_miles+' mi';
-  document.getElementById('s-at-sub').textContent=`${t.all_runs} total runs`;
-  document.getElementById('s-str').textContent=d.streaks.current+' days';
-  document.getElementById('s-str-sub').textContent=`best: ${d.streaks.best} days`;
+  document.getElementById('s-at-sub').textContent=`${plural(t.all_runs,'run')} logged`;
+  document.getElementById('s-str').textContent=plural(d.streaks.current,'day');
+  document.getElementById('s-str-sub').textContent=`best: ${plural(d.streaks.best,'day')}`;
 
   // charts rendered after tiles are painted
   window._overviewData = d;
@@ -202,7 +238,7 @@ function renderOverviewCharts(){
   if(!d) return;
   const wkLabels=d.weekly_spark.labels.map(l=>{const dt=new Date(l+'T00:00');return dt.toLocaleDateString('en-US',{month:'short',day:'numeric'});});
   const wkChart=mk('wkChart','bar',wkLabels,
-    [{data:d.weekly_spark.miles,backgroundColor:'rgba(0,122,255,0.65)',hoverBackgroundColor:'rgba(0,122,255,1)',borderRadius:6,borderSkipped:false}]);
+    [{data:d.weekly_spark.miles,backgroundColor:P.blue,borderRadius:6,borderSkipped:false}],{scales:{x:{grid:{display:false}}},plugins:{tooltip:{callbacks:{label:ctx=>` ${ctx.parsed.y} mi`}}}});
   if(wkChart){
     document.getElementById('wkChart').addEventListener('click',e=>{
       const pts=wkChart.getElementsAtEventForMode(e,'nearest',{intersect:true},false);
@@ -217,22 +253,22 @@ function renderOverviewCharts(){
     });
   }
   mk('moChart','bar',d.monthly_chart.labels,
-    [{data:d.monthly_chart.miles,backgroundColor:'rgba(52,199,89,0.65)',borderRadius:6,borderSkipped:false}]);
+    [{data:d.monthly_chart.miles,backgroundColor:P.blue,borderRadius:6,borderSkipped:false}],{scales:{x:{grid:{display:false}}},plugins:{tooltip:{callbacks:{label:ctx=>` ${ctx.parsed.y} mi`}}}});
 
   const paceChart=mk('paceChart','line',d.pace_trend.labels,[{
     data:d.pace_trend.pace_sec,borderColor:P.orange,backgroundColor:'rgba(255,149,0,0.07)',
     borderWidth:1.5,fill:true,tension:0.35,pointRadius:4,pointBackgroundColor:P.orange,pointHoverRadius:7
-  }],{scales:{y:{reverse:true,grid:{color:P.grid},ticks:{color:P.tick,font:{size:10},callback:v=>{const m=Math.floor(v/60);return `${m}:${String(v%60).padStart(2,'0')}`;}}},x:{grid:{color:P.grid},ticks:{color:P.tick,font:{size:10}}}},plugins:{tooltip:{callbacks:{label:ctx=>{const s=ctx.parsed.y;return ` ${Math.floor(s/60)}:${String(s%60).padStart(2,'0')} /mi`;}}}}});
+  }],{scales:{y:paceY(d.pace_trend.pace_sec),x:{grid:{display:false},ticks:{color:P.tick,font:{size:10},maxTicksLimit:8}}},plugins:{tooltip:{callbacks:{label:ctx=>` ${pFmt(ctx.parsed.y)} /mi`}}}});
   if(paceChart){document.getElementById('paceChart').addEventListener('click',e=>{const pts=paceChart.getElementsAtEventForMode(e,'nearest',{intersect:true},false);if(pts.length>0){const id=d.pace_trend.run_ids[pts[0].index];if(id)openRun(id);}});}
 
-  mk('distChart','bar',d.dist_dist.labels,[{data:d.dist_dist.counts,backgroundColor:['rgba(255,59,48,.7)','rgba(255,149,0,.7)','rgba(52,199,89,.7)','rgba(0,122,255,.7)','rgba(175,82,222,.7)'],borderRadius:6,borderSkipped:false}]);
+  // One hue: the buckets are an ordered scale, not categories
+  mk('distChart','bar',d.dist_dist.labels,[{data:d.dist_dist.counts,backgroundColor:P.blue,borderRadius:6,borderSkipped:false}],{plugins:{tooltip:{callbacks:{label:ctx=>` ${ctx.parsed.y} run${ctx.parsed.y===1?'':'s'}`}}},scales:{x:{grid:{display:false}},y:{ticks:{precision:0}}}});
 
   const pg=document.getElementById('prGrid');
   [{label:'Longest Run',val:d.prs.longest?d.prs.longest.miles+' mi':'—',det:d.prs.longest?.date||'',id:d.prs.longest?.id},
-   {label:'Fastest 5K',val:d.prs['5k']?.pace||'—',det:d.prs['5k']?d.prs['5k'].time+' · '+d.prs['5k'].date:'—',id:d.prs['5k']?.id},
-   {label:'Fastest 10K',val:d.prs['10k']?.pace||'—',det:d.prs['10k']?d.prs['10k'].time+' · '+d.prs['10k'].date:'—',id:d.prs['10k']?.id},
-   {label:'Half Marathon',val:d.prs.half?.pace||'—',det:d.prs.half?d.prs.half.time+' · '+d.prs.half.date:'no half yet',id:d.prs.half?.id}
-  ].forEach(p=>{const el=document.createElement('div');el.className='pr-item';el.innerHTML=`<div class="pr-type">${p.label}</div><div class="pr-val">${p.val}</div><div class="pr-det">${p.det}</div>`;if(p.id)el.onclick=()=>openRun(p.id);else el.style.cursor='default';pg.appendChild(el);});
+   ...[['5k','5K'],['10k','10K'],['half','Half']].map(([k,lab])=>{const p=d.prs[k];return {label:`Best ${lab} pace`,val:p?p.pace+'/mi':'—',
+     det:p?`≈ ${p.time} · ${p.date}`:`no ${lab.toLowerCase()}+ run yet`,id:p?.id,title:p?`Best average pace on a run of ${lab} or longer; the time is that pace over ${lab}.`:''};})
+  ].forEach(p=>{const el=document.createElement('div');el.className='pr-item';if(p.title)el.title=p.title;el.innerHTML=`<div class="pr-type">${p.label}</div><div class="pr-val">${p.val}</div><div class="pr-det">${esc(p.det)}</div>`;if(p.id)el.onclick=()=>openRun(p.id);else el.style.cursor='default';pg.appendChild(el);});
 
   const wb=document.getElementById('wkBody');
   d.weekly_table.forEach((w,i)=>{const tr=document.createElement('tr');const lid=w.run_ids&&w.run_ids.length>0?w.run_ids[w.run_ids.length-1]:null;if(lid){tr.className='clickable';tr.onclick=()=>openRun(lid);}tr.innerHTML=`<td>${w.week} ${i===0?'<span class="bk bkb">now</span>':''}</td><td class="tn">${w.runs}</td><td><span class="bk bkg">${w.miles} mi</span></td><td class="tn">${w.pace}</td><td class="tn">${w.time}</td><td class="tn">${w.elev>0?w.elev+' ft':'—'}</td>`;wb.appendChild(tr);});
@@ -247,7 +283,7 @@ function renderOverviewCharts(){
       tr.onclick=()=>openRun(r.id);
       tr.innerHTML='<td colspan="7" style="padding:10px 12px">'
         +'<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">'
-        +'<span style="font-weight:500;color:var(--text);font-size:.8rem">'+r.name+'</span>'
+        +'<span style="font-weight:500;color:var(--text);font-size:.8rem">'+esc(r.name)+'</span>'
         +'<span class="bk bko">'+r.miles+' mi</span>'
         +'</div>'
         +'<div style="display:flex;gap:12px;font-size:.7rem;color:var(--muted2)">'
@@ -263,7 +299,7 @@ function renderOverviewCharts(){
       const tr=document.createElement('tr');
       tr.className='clickable';
       tr.onclick=()=>openRun(r.id);
-      tr.innerHTML='<td><span class="run-link">'+r.name+'</span></td><td class="tn">'+r.date+'</td><td><span class="bk bko">'+r.miles+'</span></td><td class="tn">'+r.pace+'</td><td class="tn">'+r.time+'</td><td class="tn">'+(r.hr!=='—'?Math.round(r.hr)+' bpm':'—')+'</td><td class="tn">'+(r.elev>0?r.elev+' ft':'—')+'</td>';
+      tr.innerHTML='<td><span class="run-link">'+esc(r.name)+'</span></td><td class="tn">'+r.date+'</td><td><span class="bk bko">'+r.miles+'</span></td><td class="tn">'+r.pace+'</td><td class="tn">'+r.time+'</td><td class="tn">'+(r.hr!=='—'?Math.round(r.hr)+' bpm':'—')+'</td><td class="tn">'+(r.elev>0?r.elev+' ft':'—')+'</td>';
       rb.appendChild(tr);
     }
   });
@@ -284,7 +320,7 @@ async function loadPerformance(){
   const tsb=d.current_tsb;
   const tsbEl=document.getElementById('p-tsb');
   tsbEl.textContent=tsb;
-  tsbEl.className='tval '+(tsb>5?'gr':tsb<-10?'rd':'or');
+  tsbEl.className='tval '+(tsb>5?'state-good':tsb<-10?'state-bad':'');
   document.getElementById('p-tsb-sub').textContent=tsb>5?'✦ Fresh — good time to race':tsb<-10?'⚠ Fatigued — consider recovery':'→ Neutral';
   document.getElementById('p-tsb-sub').className='tdelta '+(tsb>5?'up':tsb<-10?'dn':'neu');
 
@@ -305,11 +341,13 @@ async function loadPerformance(){
     }
   }
 
+  const ft=document.getElementById('fitTag');
+  if(ft) ft.textContent='16 weeks · '+(d.load_source==='garmin'?'Garmin training load, all sports':'run load estimated from heart rate');
   // Fitness curve (CTL/ATL/TSB)
   mk('fitChart','line',d.fitness_curve.labels,[
-    {label:'CTL',data:d.fitness_curve.ctl,borderColor:P.blue,backgroundColor:'rgba(0,122,255,.06)',borderWidth:2,fill:true,tension:0.4,pointRadius:0},
-    {label:'ATL',data:d.fitness_curve.atl,borderColor:P.orange,backgroundColor:'transparent',borderWidth:1.5,fill:false,tension:0.4,pointRadius:0},
-    {label:'TSB',data:d.fitness_curve.tsb,borderColor:P.green,backgroundColor:'rgba(52,199,89,.06)',borderWidth:1,borderDash:[3,3],fill:false,tension:0.4,pointRadius:0},
+    {label:'Fitness (CTL)',data:d.fitness_curve.ctl,borderColor:P.blue,backgroundColor:'rgba(0,122,255,.06)',borderWidth:2,fill:true,tension:0.4,pointRadius:0},
+    {label:'Fatigue (ATL)',data:d.fitness_curve.atl,borderColor:P.orange,backgroundColor:'transparent',borderWidth:1.5,fill:false,tension:0.4,pointRadius:0},
+    {label:'Form (TSB)',data:d.fitness_curve.tsb,borderColor:P.green,backgroundColor:'rgba(52,199,89,.06)',borderWidth:1,borderDash:[3,3],fill:false,tension:0.4,pointRadius:0},
   ],{plugins:{legend:{display:true,labels:{color:P.tick,font:{family:_FONT,size:10},boxWidth:12}}},scales:{x:{grid:{color:P.grid},ticks:{color:P.tick,font:{size:10},maxTicksLimit:10}},y:{grid:{color:P.grid},ticks:{color:P.tick,font:{size:10}}}}});
 
   // Rolling pace
@@ -317,7 +355,7 @@ async function loadPerformance(){
     mk('rollingPaceChart','line',d.weekly_pace.map(w=>w.label),[{
       data:d.weekly_pace.map(w=>w.pace_sec),borderColor:P.orange,backgroundColor:'rgba(255,149,0,.08)',
       borderWidth:2,fill:true,tension:0.4,pointRadius:3,pointBackgroundColor:P.orange
-    }],{scales:{y:{reverse:true,grid:{color:P.grid},ticks:{color:P.tick,font:{size:10},callback:v=>pFmt(v)}}},plugins:{tooltip:{callbacks:{label:ctx=>` ${pFmt(ctx.parsed.y)}/mi`}}}});
+    }],{scales:{y:paceY(d.weekly_pace.map(w=>w.pace_sec))},plugins:{tooltip:{callbacks:{label:ctx=>` ${pFmt(ctx.parsed.y)}/mi`}}}});
   }
 
   // Aerobic efficiency
@@ -335,7 +373,10 @@ async function loadPerformance(){
   checkOllama();
 
   // Long runs
-  if(d.long_run_chart.labels.length>0){
+  if(d.long_run_chart.labels.length===0){
+    const lr=document.getElementById('longRunChart');
+    if(lr) lr.parentElement.innerHTML='<div class="sg-empty">No runs of 7.5 mi or longer yet. Your next long run will start this chart.</div>';
+  } else {
     mk('longRunChart','bar',d.long_run_chart.labels,[
       {data:d.long_run_chart.miles,backgroundColor:'rgba(0,122,255,.65)',borderRadius:6,borderSkipped:false,yAxisID:'y'},
     ],{scales:{x:{grid:{color:P.grid},ticks:{color:P.tick,font:{size:9},maxRotation:45}},y:{grid:{color:P.grid},ticks:{color:P.tick,font:{size:10}},beginAtZero:true}},plugins:{tooltip:{callbacks:{label:ctx=>` ${ctx.parsed.y} mi`}}}});
@@ -350,18 +391,20 @@ async function loadPerformance(){
     div.title=cell.miles>0?`${cell.date}: ${cell.miles} mi`:cell.date;
     grid.appendChild(div);
   });
-  // month labels
+  // month labels: one slot per week column, label where a month starts
   const mlEl=document.getElementById('hmMonthLabels');
-  let lastMonth='';
-  const months=[];
-  d.heatmap.filter((_,i)=>i%7===0).forEach((cell,i)=>{
+  const weeksCols=Math.ceil(d.heatmap.length/7);
+  let lastMonth='', html='';
+  for(let w=0;w<weeksCols;w++){
+    const cell=d.heatmap[w*7]; if(!cell) break;
     const mo=cell.date.slice(0,7);
-    if(mo!==lastMonth){months.push({label:new Date(cell.date+'T00:00').toLocaleDateString('en-US',{month:'short'}),i});lastMonth=mo;}
-  });
-  mlEl.innerHTML=months.map((m,idx)=>{
-    const gap=idx===0?0:(m.i-(months[idx-1]?.i||0))*12;
-    return `<span style="margin-left:${idx===0?0:gap-30}px">${m.label}</span>`;
-  }).join('');
+    html+=`<span>${mo!==lastMonth&&w<weeksCols-1?new Date(cell.date+'T00:00').toLocaleDateString('en-US',{month:'short'}):''}</span>`;
+    lastMonth=mo;
+  }
+  mlEl.innerHTML=html;
+  mlEl.style.gridTemplateColumns=`repeat(${weeksCols}, var(--hm-cell, 10px))`;
+  const hmTitle=c=>c.miles>0?`${c.date}: ${c.miles} mi`:`${c.date}: no run`;
+  grid.querySelectorAll('.hm-cell').forEach((el,i)=>{el.title=hmTitle(d.heatmap[i]);});
 }
 
 function showPR(key){
@@ -373,13 +416,13 @@ function showPR(key){
   mk('prProgChart','line',pts.map(p=>p.date),[{
     data:pts.map(p=>p.pace_sec),borderColor:P.red,backgroundColor:'rgba(255,59,48,.08)',
     borderWidth:2,fill:true,tension:0.3,pointRadius:5,pointBackgroundColor:P.red,pointHoverRadius:8
-  }],{scales:{y:{reverse:true,grid:{color:P.grid},ticks:{color:P.tick,font:{size:10},callback:v=>pFmt(v)}}},plugins:{tooltip:{callbacks:{label:ctx=>` PR: ${pFmt(ctx.parsed.y)}/mi`}}}});
+  }],{scales:{y:paceY(pts.map(p=>p.pace_sec))},plugins:{tooltip:{callbacks:{label:ctx=>` Best pace: ${pFmt(ctx.parsed.y)}/mi`}}}});
 }
 
 // ── AI Insights ─────────────────────────────────────────────────────────────
 async function checkOllama(){
   try{
-    const res=await fetch('/api/ollama/models');
+    const res=await fetch('/api/ai/status');
     const data=await res.json();
     const el=document.getElementById('insightsPlaceholder');
     if(!el)return;
@@ -392,7 +435,7 @@ async function checkOllama(){
     }
   } catch(e){
     const el=document.getElementById('insightsPlaceholder');
-    if(el) el.innerHTML='Could not check Ollama status.';
+    if(el) el.innerHTML='Could not check AI status.';
   }
 }
 
@@ -406,7 +449,7 @@ async function loadInsights(){
     if(el){dots=(dots+1)%4; el.textContent='Analyzing your training data'+'.'.repeat(dots);}
   },600);
   try{
-    const res=await fetch('/api/insights');
+    const res=await fetch('/api/insights'+(btn.textContent.startsWith('Regen')||btn.dataset.done?'?force=1':''));
     clearInterval(prog);
     const data=await res.json();
     if(data.error){
@@ -423,7 +466,7 @@ async function loadInsights(){
     }
     const modelTag=data.model ? '<span style="color:var(--blue)">'+data.model+'</span>' : 'AI';
     document.getElementById('insightsBody').innerHTML='<div class="insights-box">'+html+'<div style="margin-top:12px;font-size:.62rem;color:var(--sub)">Based on '+data.weeks_analyzed+' weeks &middot; Powered by '+modelTag+'</div></div>';
-    btn.textContent='Regenerate'; btn.disabled=false;
+    btn.textContent='Regenerate'; btn.dataset.done='1'; btn.disabled=false;
   } catch(e){
     clearInterval(prog);
     document.getElementById('insightsBody').innerHTML='<div style="padding:14px;color:var(--red);font-size:.75rem">Error: '+e.message+'</div>';
@@ -511,7 +554,6 @@ async function loadFuel() {
     const d = await res.json();
     if (d.error) throw new Error(d.error);
     _fuelData = d;
-    _fuelCache = d;  // share with Train tab
     loading.style.display = 'none';
     content.style.display = 'block';
     renderFuel(d);
@@ -537,13 +579,7 @@ function renderFuelHeader(d) {
 
   // Google Calendar status
   const gcEl = document.getElementById('fuelGCStatus');
-  if (gcEl) {
-    if (d.google_connected) {
-      gcEl.innerHTML = '<span class="bk bkg">● Runna connected</span>';
-    } else {
-      gcEl.innerHTML = '<a href="/google/login" style="color:var(--accent);font-size:13px;font-weight:600;text-decoration:none;background:var(--accent-tint);padding:6px 12px;border-radius:999px">Connect Runna calendar</a>';
-    }
-  }
+  if (gcEl) gcEl.innerHTML = runnaStatusHtml(d);
 
   // Today summary tiles
   const today = d.days.find(day => day.is_today);
@@ -551,9 +587,9 @@ function renderFuelHeader(d) {
   const m = today.macros;
   const tiles = [
     { id: 'fuel-today-type',    val: today.timing.label,    cls: fuelTypeClass(today.day_type) },
-    { id: 'fuel-today-cal',     val: m.calories + ' kcal',  cls: 'or' },
-    { id: 'fuel-today-carbs',   val: m.carbs_g + 'g',       cls: 'bl' },
-    { id: 'fuel-today-protein', val: m.protein_g + 'g',     cls: 'gr' },
+    { id: 'fuel-today-cal',     val: m.calories.toLocaleString() + ' kcal', cls: '' },
+    { id: 'fuel-today-carbs',   val: m.carbs_g + 'g',       cls: '' },
+    { id: 'fuel-today-protein', val: m.protein_g + 'g',     cls: '' },
     { id: 'fuel-today-fat',     val: m.fat_g + 'g',         cls: '' },
   ];
   tiles.forEach(t => {
@@ -562,17 +598,63 @@ function renderFuelHeader(d) {
   });
 }
 
-function fuelTypeClass(dayType) {
-  return { rest: 'rd', easy: 'or', moderate: 'or', hard: 'gr', long: 'gr' }[dayType] || 'or';
+// Day-type colors match the Today card and Train: rest blue, easy green,
+// moderate/hard orange, long purple. (Fuel used red for rest, which read as a warning.)
+function fuelDayTone(dayType) {
+  const t = String(dayType || 'rest');
+  if (t === 'long') return 'long';
+  if (t === 'hard' || t === 'moderate') return 'quality';
+  if (t === 'easy' || t.startsWith('rest_') && !/core|stretch/.test(t)) return 'easy';
+  return 'rest';
+}
+function fuelTypeClass(dayType) { return 'tone-' + fuelDayTone(dayType); }
+function fuelColorStyle(color, dayType) { return 'var(--day-' + fuelDayTone(dayType) + ')'; }
+
+// ── Merged schedule entries (Strava + Runna) ─────────────────────────────────
+const ENTRY_STATUS = {
+  completed: { label: '✓ Completed', short: '✓', color: 'var(--green)',  bg: 'rgba(52,199,89,.12)' },
+  unplanned: { label: '● Unplanned', short: '+', color: 'var(--orange)', bg: 'rgba(255,149,0,.12)' },
+  planned:   { label: '◆ Planned',   short: '◆', color: 'var(--blue)',   bg: 'rgba(0,122,255,.12)' },
+};
+
+function runnaStatusHtml(d) {
+  const link = function(text) {
+    return '<a href="/google/login" style="color:var(--accent);font-size:13px;font-weight:600;text-decoration:none;background:var(--accent-tint);padding:6px 12px;border-radius:999px">' + text + '</a>';
+  };
+  if (!d.google_connected || d.runna_status === 'not_connected') return link('Connect Runna calendar');
+  if (d.runna_status === 'auth_expired') return link('Reconnect Runna calendar');
+  if (d.runna_status === 'no_calendar') return '<span class="bk">No Runna calendar found</span>';
+  if (d.runna_status === 'error') return '<span class="bk">Runna calendar unavailable</span>';
+  return '<span class="bk bkg">◆ Runna connected</span>';
 }
 
-function fuelColorStyle(color) {
-  const map = {
-    red:    'var(--red)',
-    yellow: 'var(--yellow)',
-    green:  'var(--green)',
-  };
-  return map[color] || 'var(--muted)';
+function escHtml(str) {
+  return String(str == null ? '' : str).replace(/[&<>"']/g, function(c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+function fmtEntryDuration(sec) {
+  if (!sec) return '';
+  const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);
+  return h ? h + 'h ' + m + 'm' : m + ' min';
+}
+
+// Rest-type planned entries (Runna "rest day" events) are not workouts to display
+function visibleEntries(day) {
+  return (day.entries || []).filter(function(e) { return !(e.status === 'planned' && e.day_type === 'rest'); });
+}
+
+function entryMetaText(e) {
+  const parts = [];
+  if (e.miles > 0) parts.push(e.miles + ' mi');
+  if (e.status === 'planned' && e.minutes) parts.push(fmtEntryDuration(e.minutes * 60));
+  if (e.status !== 'planned') {
+    if (e.moving_time) parts.push(fmtEntryDuration(e.moving_time));
+    if (e.pace && e.pace !== '—') parts.push(e.pace + '/mi');
+    if (e.avg_hr) parts.push(Math.round(e.avg_hr) + ' bpm');
+  }
+  return parts.join(' · ');
 }
 
 function renderFuelCalendar(days) {
@@ -585,7 +667,7 @@ function renderFuelCalendar(days) {
     cell.className = 'fuel-cell' + (day.is_today ? ' fuel-cell-today' : '') + (day.is_future ? ' fuel-cell-future' : '');
     cell.dataset.date = day.date;
 
-    const dotColor = fuelColorStyle(day.color);
+    const dotColor = fuelColorStyle(day.color, day.peloton && day.day_type === 'rest' ? 'rest_' + day.peloton.category : day.day_type);
     const opacity  = day.is_past ? '0.55' : '1';
 
     // Show Peloton category label on rest days
@@ -596,11 +678,18 @@ function renderFuelCalendar(days) {
       ? '<div class="fuel-cell-pelo" style="opacity:' + opacity + '">🏋 pelo</div>'
       : '';
 
+    const cellEntries = visibleEntries(day).map(function(e) {
+      const st = ENTRY_STATUS[e.status];
+      return '<div class="fuel-cell-entry" style="color:' + st.color + ';opacity:' + opacity + '">'
+        + st.short + ' ' + (e.miles > 0 ? e.miles + ' mi' : escHtml(e.activity_type || 'plan')) + '</div>';
+    }).join('');
+
     cell.innerHTML = `
       <div class="fuel-cell-dow">${day.dow}</div>
       <div class="fuel-cell-date">${day.display_date}</div>
       <div class="fuel-cell-dot" style="background:${dotColor};opacity:${opacity}"></div>
       <div class="fuel-cell-type" style="color:${dotColor};opacity:${opacity}">${cellTypeLabel}</div>
+      ${cellEntries}
       ${cellSubLabel}
       <div class="fuel-cell-cal" style="opacity:${opacity}">${day.macros.calories}</div>
     `;
@@ -616,17 +705,36 @@ function renderFuelCalendar(days) {
   });
 }
 
+function fuelDetailEntries(day) {
+  const list = visibleEntries(day);
+  if (!list.length) return '';
+  return '<div class="sched-list">' + list.map(function(e) {
+    const st = ENTRY_STATUS[e.status];
+    const planned = e.status === 'completed' && e.planned_title
+      ? '<div class="sched-entry-plan">Planned: ' + escHtml(e.planned_title)
+        + (e.planned_miles > 0 ? ' · ' + e.planned_miles + ' mi' : '') + '</div>'
+      : '';
+    return '<div class="sched-entry" style="border-left-color:' + st.color + '">'
+      + '<div class="sched-entry-top"><span class="sched-chip" style="color:' + st.color + ';background:' + st.bg + '">' + st.label + '</span>'
+      + '<span class="sched-entry-meta">' + escHtml(entryMetaText(e)) + '</span></div>'
+      + '<div class="sched-entry-title">' + escHtml(e.title) + '</div>'
+      + planned
+      + '</div>';
+  }).join('') + '</div>';
+}
+
 function renderFuelDetail(day) {
   const panel = document.getElementById('fuelDetail');
   if (!panel) return;
 
   const m  = day.macros;
   const t  = day.timing;
-  const dotColor = fuelColorStyle(day.color);
+  const dotColor = fuelColorStyle(day.color, day.peloton && day.day_type === 'rest' ? 'rest_' + day.peloton.category : day.day_type);
 
   const sourceLabel = {
     strava:    '● Strava',
     runna:     '◆ Runna',
+    plan:      '◇ Winter plan',
     rest:      '○ Rest day',
     projected: '◈ Projected',
   }[day.source] || day.source;
@@ -634,6 +742,7 @@ function renderFuelDetail(day) {
   const sourceColor = {
     strava:    'var(--orange)',
     runna:     'var(--blue)',
+    plan:      'var(--blue)',
     rest:      'var(--muted)',
     projected: 'var(--purple)',
   }[day.source] || 'var(--muted)';
@@ -660,6 +769,9 @@ function renderFuelDetail(day) {
     </div>
 
     <div style="font-size:.68rem;color:var(--muted2);margin-bottom:10px;line-height:1.7">${t.summary}</div>
+    ${(day.fuel_sessions || []).length > 1 ? `<div style="font-size:.68rem;color:var(--text);margin:-4px 0 10px">Fueled for ${day.fuel_sessions.length} sessions: ${day.fuel_sessions.map(esc).join(' + ')}</div>` : ''}
+
+    ${fuelDetailEntries(day)}
 
     <!-- Macro bars -->
     <div style="margin-bottom:12px">
@@ -761,138 +873,6 @@ async function updateWeight() {
 }
 
 // (fuel tab switching handled in main switchTab above)
-
-
-
-// ── Train Tab ─────────────────────────────────────────────────────────────────
-
-async function loadTrain() {
-  const content = document.getElementById('trainContent');
-  const loading = document.getElementById('trainLoading');
-  if (!content || !loading) return;
-  loading.style.display = 'flex';
-  content.style.display = 'none';
-  try {
-    const res = await fetch('/api/training/week');
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const d = await res.json();
-    if (d.error) throw new Error(d.error);
-    loading.style.display = 'none';
-    content.style.display = 'block';
-    renderTrain(d);
-  } catch (e) {
-    loading.style.display = 'none';
-    content.innerHTML = '<div style="padding:20px;color:var(--red);font-size:.75rem">Error loading training plan: ' + e.message + '</div>';
-    content.style.display = 'block';
-  }
-}
-
-function renderTrain(d) {
-  const cacheEl = document.getElementById('trainCacheStatus');
-  if (cacheEl && d.cache_status) {
-    const cs = d.cache_status;
-    const ago = cs.refreshed_at ? new Date(cs.refreshed_at).toLocaleDateString('en-US', {month:'short',day:'numeric'}) : 'never';
-    cacheEl.textContent = cs.class_count + ' classes cached · last refreshed ' + ago;
-  }
-  const gcEl = document.getElementById('trainGCStatus');
-  if (gcEl) {
-    gcEl.innerHTML = d.google_connected
-      ? '<span class="bk bkg">◆ Runna connected</span>'
-      : '<a href="/google/login" style="color:var(--accent);font-size:13px;font-weight:600;text-decoration:none;background:var(--accent-tint);padding:6px 12px;border-radius:999px">Connect Runna calendar</a>';
-  }
-  const grid = document.getElementById('trainWeekGrid');
-  if (!grid) return;
-  grid.innerHTML = '';
-  d.week.forEach(function(day) { grid.appendChild(buildTrainDayCard(day)); });
-}
-
-function buildTrainDayCard(day) {
-  const card = document.createElement('div');
-  card.className = 'train-day' + (day.is_today ? ' today' : '');
-
-  const dayTypeColor = {
-    rest:'var(--muted)', easy:'var(--yellow)', moderate:'var(--yellow)',
-    hard:'var(--green)', long:'var(--green)'
-  }[day.day_type] || 'var(--muted)';
-
-  const sourceColor = {
-    strava:'var(--orange)', runna:'var(--blue)', rest:'var(--muted)'
-  }[day.source] || 'var(--muted)';
-
-  const todayBadge = day.is_today
-    ? ' <span style="font-size:11px;font-weight:600;color:var(--on-accent);background:var(--accent);padding:2px 8px;border-radius:999px">today</span>'
-    : '';
-
-  let bodyHtml = '';
-
-  if (day.day_type !== 'rest' || day.source === 'strava') {
-    const badgeBg = {strava:'rgba(255,149,0,.12)',runna:'rgba(0,122,255,.12)',rest:'rgba(90,96,112,.1)'}[day.source] || 'rgba(90,96,112,.1)';
-    bodyHtml += '<div class="train-run-badge" style="background:' + badgeBg + ';color:' + sourceColor + ';border:1px solid ' + sourceColor + '33">'
-      + (day.source==='strava' ? '● Strava' : day.source==='runna' ? '◆ Runna' : '○ Rest')
-      + '</div>'
-      + '<div class="train-run-name">' + (day.run_name || day.timing.label) + '</div>'
-      + '<div class="train-run-meta" style="color:' + dayTypeColor + '">'
-      + day.day_type.toUpperCase() + (day.run_miles > 0 ? ' · ' + day.run_miles + ' mi' : '')
-      + '</div>';
-  }
-
-  const pelo = day.peloton;
-  if (pelo) {
-    const catColor = {
-      push:'var(--orange)', pull:'var(--blue)', legs:'var(--yellow)',
-      core:'var(--green)', stretch:'var(--purple)', runners:'var(--orange)'
-    }[pelo.category] || 'var(--purple)';
-
-    bodyHtml += '<hr class="train-pelo-divider">';
-    bodyHtml += '<div class="train-pelo-label" style="color:' + catColor + '">' + pelo.category.toUpperCase() + '</div>';
-
-    if (pelo.main) {
-      bodyHtml += '<div class="train-pelo-title">' + pelo.main.title + '</div>'
-        + '<div class="train-pelo-meta">' + pelo.main.instructor + ' · ' + pelo.main.duration_min + ' min</div>'
-        + '<div class="train-pelo-reason">' + pelo.reason + '</div>'
-        + (pelo.main.url
-          ? '<a class="train-pelo-link" href="' + pelo.main.url + '" target="_blank">Open in Peloton →</a>'
-          : '<span style="font-size:.6rem;color:var(--muted)">Search in Peloton app</span>');
-    }
-
-    if (pelo.core_addon) {
-      bodyHtml += '<div class="train-core-addon">'
-        + '<div class="train-core-label">+ Core</div>'
-        + '<div class="train-core-title">' + pelo.core_addon.title + '</div>'
-        + '<div class="train-pelo-meta">' + pelo.core_addon.instructor + ' · ' + pelo.core_addon.duration_min + ' min</div>'
-        + (pelo.core_addon.url ? '<a class="train-pelo-link" href="' + pelo.core_addon.url + '" target="_blank" style="margin-top:4px;display:inline-block">Open →</a>' : '')
-        + '</div>';
-    }
-  } else if (day.day_type === 'rest' && day.source === 'rest') {
-    bodyHtml += '<div class="train-rest-label">Rest day</div>';
-  }
-
-  card.innerHTML = '<div class="train-day-header">'
-    + '<div class="train-day-dow">' + day.dow + todayBadge + '</div>'
-    + '<div class="train-day-date">' + day.display_date + '</div>'
-    + '</div>'
-    + '<div class="train-day-body">' + bodyHtml + '</div>';
-
-  return card;
-}
-
-async function refreshPelotonCache() {
-  const btn = document.getElementById('trainRefreshBtn');
-  const status = document.getElementById('trainCacheStatus');
-  btn.disabled = true; btn.textContent = '↺ Refreshing...';
-  try {
-    const res = await fetch('/api/peloton/refresh', { method: 'POST' });
-    const d = await res.json();
-    if (d.ok) {
-      status.textContent = d.status.class_count + ' classes cached · refreshed just now';
-      window._trainLoaded = false;
-      loadTrain();
-    }
-  } catch(e) {
-    status.textContent = 'Refresh failed: ' + e.message;
-  }
-  btn.disabled = false; btn.textContent = '↺ Refresh library';
-}
 
 
 
@@ -1159,7 +1139,7 @@ async function loadAnalytics() {
   loading.style.display = 'flex';
   content.style.display = 'none';
   try {
-    await Promise.all([loadWeeklySummary(), loadZones(), loadWeightChart(), loadRacePlan(), loadShoes()]);
+    await Promise.all([loadZones(), loadWeightChart(), loadRacePlan(), loadShoes()]);
     loading.style.display = 'none';
     content.style.display = 'block';
   } catch(e) {
@@ -1169,95 +1149,53 @@ async function loadAnalytics() {
   }
 }
 
-// ── Weekly Summary ────────────────────────────────────────────────────────────
-
-async function loadWeeklySummary() {
-  try {
-    const res = await fetch('/api/summary/week');
-    if (!res.ok) return;
-    const d = await res.json();
-    if (d.error) return;
-
-    const labelEl = document.getElementById('summaryWeekLabel');
-    if (labelEl) labelEl.textContent = d.week_label;
-
-    const grid = document.getElementById('summaryStats');
-    if (!grid) return;
-
-    const lw = d.last_week;
-    const stats = [
-      { label: 'Miles',    val: lw.miles,   unit: 'mi',  color: 'var(--orange)' },
-      { label: 'Runs',     val: lw.runs,    unit: '',    color: 'var(--blue)' },
-      { label: 'Time',     val: lw.time,    unit: 'hrs', color: 'var(--green)' },
-      { label: 'Avg HR',   val: lw.avg_hr || '—', unit: lw.avg_hr ? 'bpm' : '', color: 'var(--red)' },
-    ];
-
-    grid.innerHTML = stats.map(function(s) {
-      return '<div class="summary-stat">' +
-        '<div class="summary-stat-val" style="color:' + s.color + '">' + s.val + '<span style="font-size:.7rem;font-weight:400;color:var(--muted)"> ' + s.unit + '</span></div>' +
-        '<div class="summary-stat-label">' + s.label + '</div>' +
-      '</div>';
-    }).join('');
-
-    // Delta note
-    const noteEl = document.getElementById('summaryNote');
-    if (noteEl && d.delta_miles !== 0) {
-      const dir = d.delta_miles > 0 ? '↑' : '↓';
-      const col = d.delta_miles > 0 ? 'var(--green)' : 'var(--red)';
-      noteEl.innerHTML = '<span style="color:' + col + '">' + dir + ' ' + Math.abs(d.delta_miles) + ' mi</span> vs the week before.';
-      noteEl.style.display = 'block';
-    }
-  } catch(e) { console.error('summary error', e); }
-}
-
 // ── HR Zone Distribution ──────────────────────────────────────────────────────
 
+const SPORT_LABEL={run:'Runs',ride:'Rides',burn:'Burn',strength:'Strength',other:'Other'};
+function zoneBar(mins,cls){
+  const t=mins.reduce((a,b)=>a+b,0)||1;
+  return `<div class="sg-zbar ${cls||''}" role="img" aria-label="${mins.map((m,i)=>`Zone ${i+1} ${m} min`).join(', ')}">${mins.map((m,i)=>m>0?`<span class="hrz-${i+1}" style="flex:${m}" title="Z${i+1}: ${m} min (${Math.round(m/t*100)}%)"></span>`:'').join('')}</div>`;
+}
 async function loadZones() {
   const el = document.getElementById('zoneContent');
   if (!el) return;
-  const weeks = document.getElementById('zoneWeeksSelect')
-    ? document.getElementById('zoneWeeksSelect').value : 4;
-  el.innerHTML = '<div style="color:var(--muted);font-size:.7rem">Loading...</div>';
+  const weeks = document.getElementById('zoneWeeksSelect') ? document.getElementById('zoneWeeksSelect').value : 4;
+  el.innerHTML = '<div class="sg-sub" style="font-size:13px">Loading…</div>';
   try {
     const res = await fetch('/api/hr/zones?weeks=' + weeks);
-    if (!res.ok) return;
     const d = await res.json();
-    if (d.error || !d.zones) { el.innerHTML = '<div style="color:var(--muted);font-size:.7rem">No HR data available.</div>'; return; }
-
-    const hasData = d.zones.some(function(z) { return z.pct > 0; });
-    if (!hasData) { el.innerHTML = '<div style="color:var(--muted);font-size:.7rem">No HR data in this period. Run with a HR monitor to see zone distribution.</div>'; return; }
-
-    let html = '<div style="font-size:.65rem;color:var(--muted);margin-bottom:8px">' + d.total_runs + ' runs · ' + d.total_hours + ' hrs analyzed</div>';
-    html += '<div class="zone-legend">';
-    d.zones.forEach(function(z) {
-      if (z.pct === 0) return;
-      html += '<div class="zone-legend-item">' +
-        '<div style="width:10px;height:10px;border-radius:2px;background:' + z.color + ';flex-shrink:0"></div>' +
-        '<div style="flex:1">' +
-          '<div style="display:flex;justify-content:space-between;margin-bottom:2px">' +
-            '<span style="color:var(--muted2)">' + z.label + '</span>' +
-            '<span style="font-family:var(--mono);color:var(--text)">' + z.pct + '% · ' + z.minutes + 'min</span>' +
-          '</div>' +
-          '<div class="zone-bar-full"><div class="zone-bar-fill" style="width:' + z.pct + '%;background:' + z.color + '"></div></div>' +
-        '</div>' +
-      '</div>';
-    });
-    html += '</div>';
-
-    // Training balance note
-    const z2 = d.zones.find(function(z) { return z.zone === 'z2'; });
-    const z3z4 = (d.zones.find(function(z) { return z.zone === 'z3'; }) || {pct:0}).pct +
-                 (d.zones.find(function(z) { return z.zone === 'z4'; }) || {pct:0}).pct;
-    if (z2 && z2.pct > 0) {
-      let note = '';
-      if (z2.pct >= 70) note = '✓ Good aerobic base — 80/20 balance looks healthy.';
-      else if (z3z4 > 40) note = '⚠ High Z3/Z4 — consider adding more easy days to avoid overtraining.';
-      else if (z2.pct < 40) note = '→ Increase easy run volume to build aerobic base.';
-      if (note) html += '<div style="margin-top:8px;font-size:.68rem;color:var(--muted2);font-style:italic">' + note + '</div>';
+    if (!res.ok || d.error || !d.zones) { el.innerHTML = '<div class="sg-sub">No heart-rate data available.</div>'; return; }
+    const mins = d.zones.map(z => z.minutes);
+    if (!mins.some(m => m > 0)) { el.innerHTML = '<div class="sg-sub">No heart-rate data in this period.</div>'; return; }
+    const easy = d.easy_pct;
+    const verdict = easy >= 75 ? ['good','On target','Most of your training is easy, which builds aerobic fitness without piling on fatigue.']
+                  : easy >= 60 ? ['warn','A bit hard','Aim for about 80% easy. Slow your easy sessions down a notch.']
+                  : ['bad','Too hard','Most of your time is moderate or harder. Make easy days truly easy and keep the hard days for key sessions.'];
+    const floors = d.zones.map(z => z.range);
+    let html = `<div class="sg-ib">
+      <div class="sg-ib__head"><div><span class="sg-ib__big">${easy}%</span> <span class="sg-label">easy (Z1–2) · target ~80%</span></div>
+        <span class="sg-pill sg-pill--status" data-state="${verdict[0]==='good'?'good':verdict[0]==='warn'?'warn':'bad'}">${verdict[1]}</span></div>
+      <p class="sg-viz__note" style="margin:0">${verdict[2]}</p>
+      ${zoneBar(mins,'sg-zbar--lg')}
+      <ul class="sg-dz__legend">${d.zones.map((z,i)=>`<li><span class="sg-dz__sw hrz-${i+1}"></span><span>${esc(z.label)}</span><b>${z.minutes>=60?Math.floor(z.minutes/60)+'h '+(z.minutes%60)+'m':z.minutes+' min'}</b><em>${esc(z.range)}</em></li>`).join('')}</ul>`;
+    const sports = Object.entries(d.by_sport || {}).filter(([,v]) => v.reduce((a,b)=>a+b,0) >= 15);
+    if (sports.length) {
+      html += `<div class="sg-ib__sports"><div class="sg-label">By sport</div>`;
+      sports.forEach(([k,v]) => {
+        const t = v.reduce((a,b)=>a+b,0), e = Math.round((v[0]+v[1])/t*100);
+        html += `<div class="sg-ib__row"><span class="sg-ib__name"><span class="sg-dot" data-sport="${k}"></span>${SPORT_LABEL[k]||k}</span>${zoneBar(v)}<span class="sg-ib__pct">${e}% easy</span></div>`;
+      });
+      html += `</div>`;
+      const run = (d.by_sport||{}).run;
+      if (run) {
+        const t = run.reduce((a,b)=>a+b,0), e = Math.round((run[0]+run[1])/t*100);
+        const z3 = (floors[2]||'').split('–')[0];
+        if (t >= 30 && e < 60) html += `<p class="sg-callout"><b>Your runs are only ${e}% easy.</b> On easy days, keep heart rate under ${z3} bpm, even if that means slowing down or walking hills.</p>`;
+      }
     }
-
+    html += `<p class="sg-viz__note" style="margin-top:8px">${d.total_hours} hrs with heart rate · zones from ${d.hr_source==='garmin'?'your Garmin settings':d.hr_source==='observed'?'your highest recorded HR ('+d.max_hr+' bpm)':'a 190 bpm default'}</p></div>`;
     el.innerHTML = html;
-  } catch(e) { el.innerHTML = '<div style="color:var(--red);font-size:.7rem">Error loading zones</div>'; }
+  } catch(e) { el.innerHTML = '<div class="sg-sub">Couldn\'t load heart-rate zones.</div>'; }
 }
 
 // ── Weight Chart ──────────────────────────────────────────────────────────────

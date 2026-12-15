@@ -20,10 +20,14 @@ if [ -z "$STRAVA_CLIENT_ID" ] || [ -z "$STRAVA_CLIENT_SECRET" ]; then
   exit 1
 fi
 
+# Prefer the project venv (modern Python + OpenSSL; Garmin needs TLS 1.3)
+PY=python3
+if [ -x "$(dirname "$0")/.venv/bin/python3" ]; then PY="$(dirname "$0")/.venv/bin/python3"; fi
+
 # Install deps if needed
-if ! python3 -c "import flask, requests" 2>/dev/null; then
+if ! "$PY" -c "import flask, requests" 2>/dev/null; then
   echo "📦 Installing required packages..."
-  pip3 install flask requests --quiet
+  "$PY" -m pip install flask requests --quiet
 fi
 
 echo ""
@@ -36,4 +40,4 @@ echo ""
 (sleep 1.5 && open http://localhost:5000) &
 
 cd "$(dirname "$0")"
-python3 app.py
+"$PY" app.py

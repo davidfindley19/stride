@@ -1,0 +1,229 @@
+"""Daily AI brief: what to do today and what to focus on.
+
+Generated once per day with Claude Haiku (same key/model app.py already uses),
+cached in SQLite, and regenerated only when the underlying data changes.
+Falls back to the rules-based readiness call when the API isn't available.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from datetime import date, datetime, timedelta
+
+import requests
+
+from . import plan, readiness, training
+from .env import read_env
+
+MODEL = read_env("STRIDE_AI_MODEL") or "claude-haiku-4-5-20251001"
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS daily_brief (
+    date        TEXT PRIMARY KEY,
+    input_hash  TEXT,
+    source      TEXT,
+    text        TEXT,
+    created_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS weekly_digest (
+    date        TEXT PRIMARY KEY,
+    input_hash  TEXT,
+    source      TEXT,
+    text        TEXT,
+    created_at  TEXT
+);
+"""
+
+CALL_LABEL = {"go": "Go", "reduce": "Go easy", "rest": "Rest", "unknown": "No data"}
+
+
+def _recent_recovery(conn, day: date, days: int = 7) -> list[dict]:
+    rows = conn.execute(
+        "SELECT date, hrv_last_night, hrv_status, sleep_seconds, sleep_score, "
+        "resting_hr, bb_max FROM recovery_daily WHERE date BETWEEN ? AND ? ORDER BY date",
+        (str(day - timedelta(days=days - 1)), str(day))).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _recent_activities(conn, day: date, days: int = 7) -> list[dict]:
+    rows = conn.execute(
+        "SELECT date, type_key, name, ROUND(duration_s/60) AS minutes, "
+        "ROUND(distance_m/1609.344, 1) AS miles, avg_hr, training_load "
+        "FROM garmin_activities WHERE date BETWEEN ? AND ? ORDER BY start_local",
+        (str(day - timedelta(days=days)), str(day))).fetchall()
+    return [dict(r) for r in rows]
+
+
+def build_inputs(conn, day: date, planned: str | None = None) -> dict:
+    r = readiness.compute(conn, day)
+    return {
+        "date": str(day),
+        "weekday": day.strftime("%A"),
+        "season": plan.season_context(),
+        "planned_today": planned,
+        "winter_plan_today": plan.today_summary(conn, day),
+        "readiness": r.as_dict(),
+        "recovery_7d": _recent_recovery(conn, day),
+        "activities_7d": _recent_activities(conn, day),
+    }
+
+
+def _prompt(inputs: dict) -> str:
+    return f"""You are a pragmatic endurance coach writing a short morning brief for one athlete.
+
+Context: {inputs['season']}
+Today: {inputs['weekday']} {inputs['date']}
+Training plan today: {inputs['winter_plan_today']}
+Runna calendar / Strava today: {inputs['planned_today'] or 'nothing'}
+
+Rules-based readiness (score 0-100, call go/reduce/rest):
+{json.dumps(inputs['readiness'], indent=1)}
+
+Recovery, last 7 days (HRV ms, sleep seconds, resting HR bpm, Body Battery peak):
+{json.dumps(inputs['recovery_7d'], indent=1)}
+
+Activities, last 7 days:
+{json.dumps(inputs['activities_7d'], indent=1)}
+
+Write the brief:
+- Line 1: the recommendation for today in under 12 words (e.g. "Zwift endurance ride, 60 min, keep it Z2").
+- Then 2-3 sentences: why, citing the specific numbers that drove it, and one thing to focus on this week (e.g. strength frequency, sleep, easy-day discipline).
+- Recommend from the training plan. If today's planned session is already done, say what (if anything) is left, or that the day's work is done.
+- If readiness is "rest" or "reduce", don't override it with a harder session; suggest the easier version of the plan instead.
+- Plain text, no headers, no bullet points, no emojis."""
+
+
+def _fallback_text(inputs: dict) -> str:
+    r = inputs["readiness"]
+    label = CALL_LABEL.get(r["call"], "No data")
+    if r["score"] is None:
+        return f"{label}. " + " ".join(r["reasons"])
+    return f"{label} (readiness {r['score']}). " + " ".join(r["reasons"]) + "."
+
+
+def _call_claude(prompt: str, api_key: str, max_tokens: int = 300) -> str:
+    resp = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={"x-api-key": api_key, "anthropic-version": "2023-06-01",
+                 "content-type": "application/json"},
+        json={"model": MODEL, "max_tokens": max_tokens,
+              "messages": [{"role": "user", "content": prompt}]},
+        timeout=45,
+    )
+    resp.raise_for_status()
+    return resp.json()["content"][0]["text"].strip()
+
+
+def get_brief(conn: sqlite3.Connection, day: date | None = None,
+              planned: str | None = None, force: bool = False) -> dict:
+    conn.executescript(SCHEMA)
+    day = day or date.today()
+    inputs = build_inputs(conn, day, planned)
+    h = hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+    cached = conn.execute("SELECT * FROM daily_brief WHERE date=?", (str(day),)).fetchone()
+    if cached and not force and cached["input_hash"] == h and cached["source"] == "ai":
+        return {"date": str(day), "text": cached["text"], "source": "ai",
+                "cached": True, "readiness": inputs["readiness"]}
+
+    source, text = "rules", _fallback_text(inputs)
+    api_key = read_env("ANTHROPIC_API_KEY")
+    if api_key and inputs["readiness"]["score"] is not None:
+        try:
+            text, source = _call_claude(_prompt(inputs), api_key), "ai"
+        except Exception as exc:  # keep the rules-based brief
+            inputs["readiness"]["reasons"].append(f"(AI brief unavailable: {type(exc).__name__})")
+
+    conn.execute(
+        "INSERT OR REPLACE INTO daily_brief (date, input_hash, source, text, created_at) "
+        "VALUES (?,?,?,?,?)",
+        (str(day), h, source, text, datetime.now().isoformat(timespec="seconds")))
+    conn.commit()
+    return {"date": str(day), "text": text, "source": source, "cached": False,
+            "readiness": inputs["readiness"]}
+
+
+# ---------------- Weekly digest ----------------
+def build_week_inputs(conn: sqlite3.Connection, day: date) -> dict:
+    ws = plan.week_status(conn, day)
+    load = training.load_series(conn, 28, day)
+    vol = training.weekly_volume(conn, 4, day)
+    rec = [dict(r) for r in conn.execute(
+        "SELECT date, hrv_last_night, hrv_status, sleep_seconds, sleep_score, resting_hr, bb_max "
+        "FROM recovery_daily WHERE date BETWEEN ? AND ? ORDER BY date",
+        (str(day - timedelta(days=27)), str(day))).fetchall()]
+
+    def avg(rows, key):
+        vals = [r[key] for r in rows if r.get(key) is not None]
+        return round(sum(vals) / len(vals), 1) if vals else None
+
+    last7, prior = rec[-7:], rec[:-7]
+    trend = {k: {"last_7d": avg(last7, k), "prior_21d": avg(prior, k)}
+             for k in ("hrv_last_night", "sleep_seconds", "sleep_score", "resting_hr", "bb_max")}
+    return {
+        "date": str(day),
+        "season": plan.season_context(),
+        "week": {
+            "completed": ws["completed"], "total": ws["total"],
+            "key_done": ws["key_done"], "key_total": ws["key_total"],
+            "days": [{"dow": d["dow"], "date": d["date"],
+                      "sessions": [(x["title"], x["status"]) for x in d["sessions"]],
+                      "extras": [(a["label"], a["minutes"]) for a in d["extras"]]}
+                     for d in ws["days"]],
+        },
+        "load": {"acute_7d": load["acute"], "chronic_weekly": load["chronic"],
+                 "ratio": load["ratio"], "status": load["status"]},
+        "minutes_by_week": vol["weeks"],
+        "recovery_trend": trend,
+    }
+
+
+def _week_prompt(inputs: dict) -> str:
+    return f"""You are a pragmatic endurance coach writing a short weekly check-in for one athlete.
+
+Context: {inputs['season']}
+Today: {inputs['date']}
+
+This week vs. plan (status per session: done, swapped, missed, skipped, today, upcoming):
+{json.dumps(inputs['week'], indent=1)}
+
+Training load (Garmin load units per week): {json.dumps(inputs['load'])}
+Minutes by sport, last 4 weeks (Monday start): {json.dumps(inputs['minutes_by_week'])}
+Recovery averages, last 7 days vs prior 21 days: {json.dumps(inputs['recovery_trend'])}
+
+Write 3-4 sentences, plain text, no headers, bullets or emojis:
+1. How the week is going against the plan, with the counts.
+2. What the recovery trend says (cite the numbers that moved).
+3. One specific focus for the next 7 days, tied to the data."""
+
+
+def _week_fallback(inputs: dict) -> str:
+    w, l = inputs["week"], inputs["load"]
+    load_txt = {"ramping": "Load is ramping fast; keep the next few days easy.",
+                "easing": "Load is below your usual; there's room to add a session.",
+                "steady": "Load is steady.", "building": "Load baseline is still building."}[l["status"]]
+    return f"{w['completed']} of {w['total']} planned sessions done so far ({w['key_done']} of {w['key_total']} key). {load_txt}"
+
+
+def get_weekly(conn: sqlite3.Connection, day: date | None = None, force: bool = False) -> dict:
+    conn.executescript(SCHEMA)
+    day = day or date.today()
+    inputs = build_week_inputs(conn, day)
+    h = hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    cached = conn.execute("SELECT * FROM weekly_digest WHERE date=?", (str(day),)).fetchone()
+    if cached and not force and cached["input_hash"] == h and cached["source"] == "ai":
+        return {"date": str(day), "text": cached["text"], "source": "ai", "cached": True}
+
+    source, text = "rules", _week_fallback(inputs)
+    api_key = read_env("ANTHROPIC_API_KEY")
+    if api_key:
+        try:
+            text, source = _call_claude(_week_prompt(inputs), api_key), "ai"
+        except Exception:
+            pass
+    conn.execute(
+        "INSERT OR REPLACE INTO weekly_digest (date, input_hash, source, text, created_at) "
+        "VALUES (?,?,?,?,?)", (str(day), h, source, text, datetime.now().isoformat(timespec="seconds")))
+    conn.commit()
+    return {"date": str(day), "text": text, "source": source, "cached": False}

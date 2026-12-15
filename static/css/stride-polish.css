@@ -1,0 +1,157 @@
+/* Stride polish: athlete views (This week, Recovery, intensity balance), run
+   drawer, and design-pass overrides for the legacy panels.
+   Loads last; uses stride-glass / stride-ready / stride-train tokens. */
+
+/* ---------- HR zones: Garmin's convention (gray, blue, green, orange, red) ---------- */
+:root { --hrz-1: #A1A1A8; --hrz-2: #2F7FD8; --hrz-3: #2E9E52; --hrz-4: #EE8A12; --hrz-5: #DD3B30; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --hrz-1: #8E8E96; --hrz-2: #3D8EE8; --hrz-3: #38B262; --hrz-4: #F59B2B; --hrz-5: #EF5A4E; }
+}
+:root[data-theme="dark"] { --hrz-1: #8E8E96; --hrz-2: #3D8EE8; --hrz-3: #38B262; --hrz-4: #F59B2B; --hrz-5: #EF5A4E; }
+.hrz-1 { background: var(--hrz-1); } .hrz-2 { background: var(--hrz-2); } .hrz-3 { background: var(--hrz-3); }
+.hrz-4 { background: var(--hrz-4); } .hrz-5 { background: var(--hrz-5); }
+
+.sg-zbar { display: flex; gap: 2px; height: 10px; border-radius: 999px; overflow: hidden; background: var(--inset); min-width: 60px; }
+.sg-zbar > span { height: 100%; min-width: 3px; }
+.sg-zbar--lg { height: 16px; margin: 4px 0 2px; }
+
+.sg-dz { background: var(--inset); border-radius: var(--r-inset); padding: 14px; margin-bottom: 12px; display: flex; flex-direction: column; gap: 10px; }
+.sg-dz__head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.sg-dz__bar { display: flex; gap: 2px; height: 14px; border-radius: 999px; overflow: hidden; }
+.sg-dz__bar > span { min-width: 3px; }
+.sg-dz__legend { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px 16px; font-size: 13px; }
+.sg-dz__legend li { display: grid; grid-template-columns: 10px 1fr auto; column-gap: 8px; align-items: center; color: var(--sub); }
+.sg-dz__legend b { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.sg-dz__legend em { grid-column: 2 / -1; font-style: normal; font-size: 12px; color: var(--sub); }
+.sg-dz__legend--wide { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.sg-dz__legend li > span:nth-child(2) { white-space: nowrap; }
+.sg-dz__legend--wide li { grid-template-columns: 10px 1fr auto; }
+.sg-dz__sw { width: 10px; height: 10px; border-radius: 3px; }
+
+/* ---------- Run drawer ---------- */
+.sg-dsec { font-size: 13px; font-weight: 600; color: var(--text); margin: 4px 0 8px; }
+.sg-dmeta { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin: 2px 0 12px; }
+.sg-dmeta .t-sub { font-size: 13px; color: var(--sub); }
+.sg-dmeta b { color: var(--text); font-weight: 600; }
+.drawer .meta-val, .drawer .t-val { color: var(--text) !important; }
+.drawer .strava-link { border-radius: 999px; padding: 7px 14px; font-weight: 600; text-decoration: none; }
+.sg-pin { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+.sg-pin--start { background: #2E9E52; }
+.sg-pin--end { background: #1C1C1E; }
+
+/* ---------- Status pills (bad state) ---------- */
+.sg-pill--status[data-state="bad"]::before { background: var(--ready-rest); }
+
+/* ---------- Intensity balance ---------- */
+.sg-ib { display: flex; flex-direction: column; gap: 10px; }
+.sg-ib__head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+.sg-ib__big { font-family: var(--font-num); font-size: 34px; font-weight: 700; letter-spacing: -0.02em; line-height: 1; }
+.sg-ib__sports { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; padding-top: 10px; border-top: 1px solid var(--hairline); }
+.sg-ib__row { display: grid; grid-template-columns: 96px 1fr 72px; gap: 10px; align-items: center; font-size: 13px; }
+.sg-ib__name { display: flex; align-items: center; gap: 6px; color: var(--text); }
+.sg-ib__pct { text-align: right; color: var(--sub); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sg-callout { margin: 4px 0 0; padding: 10px 12px; border-radius: 14px; font-size: 14px; line-height: 1.45;
+  background: color-mix(in srgb, var(--ready-reduce) 12%, transparent); }
+.sg-callout b { font-weight: 600; }
+
+/* ---------- Fuel legend + day tones ---------- */
+.sg-legend-dot { display: inline-flex; align-items: center; gap: 6px; }
+.sg-legend-dot::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+.tval.tone-rest { color: var(--day-rest); } .tval.tone-easy { color: var(--day-easy); }
+.tval.tone-quality { color: var(--day-quality); } .tval.tone-long { color: var(--day-long); }
+
+/* ---------- Winter plan: Peloton pick ---------- */
+.sg-sess__pelo { grid-column: 2; display: flex; flex-direction: column; gap: 1px; margin-top: 4px; padding: 6px 8px; border-radius: 10px;
+  background: var(--card); font-size: 12px; color: var(--text); text-decoration: none; line-height: 1.3; }
+.sg-sess__pelo .sg-sub { font-size: 11px; }
+a.sg-sess__pelo:hover { box-shadow: inset 0 0 0 1px var(--hairline); }
+
+/* ---------- Overview: This week ---------- */
+.sg-week { margin: 16px 0; }
+.sg-wkdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.sg-wkday { background: var(--inset); border-radius: 14px; padding: 8px 6px 10px; display: flex; flex-direction: column; align-items: center; gap: 6px; min-height: 58px; }
+.sg-wkday.is-today { box-shadow: inset 0 0 0 2px var(--accent); }
+.sg-wkday__dow { font-size: 12px; font-weight: 600; color: var(--sub); }
+.sg-wkday.is-today .sg-wkday__dow { color: var(--text); }
+.sg-wkday__dots { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; }
+.sg-wkday__rest { font-size: 11px; color: var(--sub); }
+.sg-wkdot { width: 12px; height: 12px; border-radius: 50%; box-sizing: border-box; --c: var(--viz-other); }
+.sg-wkdot[data-sport="run"] { --c: var(--viz-run); } .sg-wkdot[data-sport="ride"] { --c: var(--viz-ride); }
+.sg-wkdot[data-sport="burn"] { --c: var(--viz-burn); } .sg-wkdot[data-sport="strength"] { --c: var(--viz-strength); }
+.sg-wkdot.is-done, .sg-wkdot.is-swapped { background: var(--c); }
+.sg-wkdot.is-upcoming, .sg-wkdot.is-today { border: 2px solid var(--c); }
+.sg-wkdot.is-missed { border: 2px dashed var(--c); opacity: .55; }
+.sg-wkdot.is-skipped { border: 2px dotted var(--c); opacity: .35; }
+.sg-wk__tiles { margin-top: 4px; }
+.sg-wk__tiles .sg-stat { flex-basis: 150px; }
+.sg-wk__sub { font-size: 12px; color: var(--sub); line-height: 1.3; }
+.sg-wk__sub.is-warn, .sg-rtile__sub.is-warn { color: var(--trend-bad); }
+.sg-rtile__sub.is-good { color: var(--trend-good); }
+
+/* ---------- Stats: Recovery ---------- */
+.sg-rec { display: flex; flex-direction: column; gap: 16px; padding-bottom: 8px; }
+.sg-rec .sg-card { margin: 0; }
+.sg-rec__bar { display: flex; justify-content: flex-end; }
+.sg-rec__tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.sg-rtile { padding: 16px; gap: 4px; }
+.sg-rtile__value { font-family: var(--font-num); font-size: 30px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; }
+.sg-rtile__sub { font-size: 13px; color: var(--sub); line-height: 1.35; }
+.sg-notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.sg-notes li { position: relative; padding-left: 18px; font-size: 15px; line-height: 1.45; }
+.sg-notes li::before { content: ""; position: absolute; left: 0; top: .5em; width: 8px; height: 8px; border-radius: 50%; background: var(--sub); }
+.sg-notes li.is-good::before { background: var(--ready-go); }
+.sg-notes li.is-warn::before { background: var(--ready-reduce); }
+.sg-rec__grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
+
+@media (min-width: 900px) {
+  .sg-rec__tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+  .sg-rec__grid { grid-template-columns: 1fr 1fr; }
+  .sg-wkday { min-height: 64px; }
+}
+@media (max-width: 520px) {
+  .sg-wkdays { gap: 4px; }
+  .sg-wkday { padding: 6px 2px 8px; border-radius: 12px; }
+  .sg-wkday__dow { font-size: 11px; }
+  .sg-wkdot { width: 10px; height: 10px; }
+  .sg-ib__row { grid-template-columns: 76px 1fr 64px; }
+}
+
+/* ---------- Design pass: legacy panels ---------- */
+/* Color carries meaning only: plain numbers use text color; states keep theirs */
+.tval.bl, .tval.or, .tval.gr, .tval.pu, .pr-val { color: var(--text) !important; }
+.tval.state-good { color: var(--trend-good) !important; }
+.tval.state-bad { color: var(--trend-bad) !important; }
+.sg-empty { display: flex; align-items: center; justify-content: center; min-height: 120px; padding: 12px;
+  text-align: center; font-size: 14px; color: var(--sub); line-height: 1.4; }
+
+/* Heatmap: month labels share the week-column grid so they line up */
+.heatmap-wrap { --hm-cell: 10px; --hm-gap: 2px; }
+.hm-months { display: grid; grid-auto-flow: column; gap: var(--hm-gap); height: 16px; margin-bottom: 4px; font-size: 11px; color: var(--sub); width: max-content; }
+.hm-months span { white-space: nowrap; overflow: visible; }
+.heatmap-grid { gap: var(--hm-gap) !important; grid-template-rows: repeat(7, var(--hm-cell)) !important; }
+.hm-cell { width: var(--hm-cell) !important; height: var(--hm-cell) !important; }
+@media (max-width: 768px) { .heatmap-wrap { --hm-cell: 9px; --hm-gap: 1px; } }
+
+/* Run drawer: never wider than the screen */
+.drawer { overflow-x: hidden; }
+.drawer-body { min-width: 0; }
+.stream-charts > *, .meta-grid > *, .training-block > * { min-width: 0; }
+.sc-panel--wide { grid-column: 1 / -1; }
+.splits-panel .dt { display: table; width: 100%; white-space: normal; }
+@media (max-width: 520px) {
+  .drawer-body { padding: 12px 14px; }
+  .sg-dz__legend { grid-template-columns: 1fr; gap: 8px; }
+  .sg-dz__legend li { grid-template-columns: 10px 8.2em 1fr auto; }
+  .sg-dz__legend li > em { grid-column: 3; grid-row: 1; padding-left: 8px; }
+  .sg-dz__legend li > b { grid-column: 4; grid-row: 1; }
+  .sc-wrap { height: 130px; }
+}
+
+/* Settings › App info */
+.sg-appinfo { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; padding: 12px 14px;
+  border-radius: 14px; background: var(--inset); font-size: 13px; }
+.sg-appinfo[hidden] { display: none; }
+.sg-appinfo dt { color: var(--sub); }
+.sg-appinfo dd { margin: 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.sg-appinfo__note { grid-column: 1 / -1; margin: 6px 0 0; color: var(--sub); }
+.sg-appinfo__note a { color: var(--accent); font-weight: 600; }

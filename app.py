@@ -1,83 +1,145 @@
-import os, math
+import os, re, math, secrets, logging, threading
+import json as _json_mod
+import json
 from datetime import datetime, timedelta
 from collections import defaultdict
 from flask import Flask, redirect, request, session, jsonify, render_template_string, send_from_directory
 import requests
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+log = logging.getLogger("stride")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+
+def _read_env(key, default=""):
+    """Environment first, then .env next to app.py."""
+    val = os.environ.get(key, "")
+    if val:
+        return val
+    try:
+        with open(os.path.join(HERE, ".env")) as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith(key + "="):
+                    return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return default
+
+
+def _secret_key():
+    """FLASK_SECRET_KEY from .env, else a random key generated once and kept in .flask_secret."""
+    key = _read_env("FLASK_SECRET_KEY")
+    if key:
+        return key
+    path = os.path.join(HERE, ".flask_secret")
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        key = secrets.token_hex(32)
+        with open(path, "w") as f:
+            f.write(key)
+        os.chmod(path, 0o600)
+        return key
+
+
+import mimetypes
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+
 app = Flask(__name__)
-app.secret_key = "stride-local-secret-key-do-not-share"
+app.secret_key = _secret_key()
 
 def CLIENT_ID():     return _read_env("STRAVA_CLIENT_ID")
 def CLIENT_SECRET(): return _read_env("STRAVA_CLIENT_SECRET")
 
+# ── HTTP: every outbound call gets a timeout so a hung API can't freeze a panel ─
+HTTP_TIMEOUT = 20
+
+def http_get(url, **kw):
+    kw.setdefault("timeout", HTTP_TIMEOUT)
+    return requests.get(url, **kw)
+
+def http_post(url, **kw):
+    kw.setdefault("timeout", HTTP_TIMEOUT)
+    return requests.post(url, **kw)
+
+
+def api_error(exc, status=500):
+    """Log the full traceback server-side; send the browser a short message only."""
+    log.exception("request failed: %s", request.path)
+    return jsonify({"error": str(exc) or exc.__class__.__name__}), status
+
+
 # ── Token persistence ─────────────────────────────────────────────────────────
-# Tokens stored in tokens.json so they survive server restarts.
-# This is safe for a local LAN app — don't expose this file publicly.
-
-import json as _json_mod
-
-_TOKENS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tokens.json")
+# OAuth tokens live only in tokens.json on this machine (mode 600), never in
+# the browser cookie. Stride is single-user, so there's nothing per-session.
+_TOKENS_PATH = os.path.join(HERE, "tokens.json")
+_tokens_lock = threading.Lock()
 
 def _load_tokens():
     try:
-        return _json_mod.load(open(_TOKENS_PATH))
-    except Exception:
+        with open(_TOKENS_PATH) as f:
+            return _json_mod.load(f)
+    except (OSError, ValueError):
         return {}
 
 def _save_tokens(data):
+    with open(_TOKENS_PATH, "w") as f:
+        _json_mod.dump(data, f, indent=2)
     try:
-        _json_mod.dump(data, open(_TOKENS_PATH, "w"), indent=2)
-    except Exception:
+        os.chmod(_TOKENS_PATH, 0o600)
+    except OSError:
         pass
 
 def _get_token(key, default=None):
-    """Get a token from session (fast) or file (fallback after restart)."""
-    val = session.get(key)
-    if val:
-        return val
-    # Load from file and restore to session
-    tokens = _load_tokens()
-    val = tokens.get(key, default)
-    if val:
-        session[key] = val
-    return val
+    return _load_tokens().get(key) or default
 
 def _set_token(key, value):
-    """Store token in both session and file."""
-    session[key] = value
-    tokens = _load_tokens()
-    tokens[key] = value
-    _save_tokens(tokens)
+    with _tokens_lock:
+        tokens = _load_tokens()
+        tokens[key] = value
+        _save_tokens(tokens)
 
-def _clear_tokens():
-    """Clear all tokens from session and file."""
-    for key in ["access_token", "athlete", "strava_refresh_token", "strava_token_expiry",
-                "google_access_token", "google_refresh_token", "google_token_expiry"]:
-        session.pop(key, None)
-    _save_tokens({})
-
-def _read_env(key, default=""):
-    val = os.environ.get(key, "")
-    if val: return val
-    try:
-        here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, ".env")) as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith(key + "="):
-                    return line.split("=", 1)[1].strip()
-    except Exception:
-        pass
-    return default
+def _clear_tokens(keys=None):
+    with _tokens_lock:
+        tokens = _load_tokens()
+        for k in (keys or list(tokens)):
+            tokens.pop(k, None)
+        _save_tokens(tokens)
 
 REDIRECT_URI = _read_env("STRIDE_REDIRECT_URI", "http://localhost:5000/callback")
 
 # ── App version ───────────────────────────────────────────────────────────────
-APP_VERSION  = "2.4.0"
+APP_VERSION  = "3.2.0"   # 3.2.0: dropped-session suggestions + plan refresh; 3.1.0: Burn focus auto-fill
+
+
+def _build_stamp() -> str:
+    """Changes whenever app.py, garmin/ or static/ files change: shown next to the
+    version and appended to asset URLs so browsers fetch the new files."""
+    import pathlib
+    root = pathlib.Path(__file__).resolve().parent
+    files = [root / "app.py", root / "display.py", *(root / "garmin").glob("*.py"),
+             *(p for p in (root / "static").rglob("*") if p.is_file() and "vendor" not in p.parts)]
+    newest = max((f.stat().st_mtime for f in files if f.exists()), default=0)
+    return datetime.fromtimestamp(newest).strftime("%m%d.%H%M")
+
+
+def asset_version() -> str:
+    return f"{APP_VERSION}-{_build_stamp()}"
+
+
+def _bust(html: str) -> str:
+    """Add ?v=<version-build> to local CSS/JS links."""
+    v = asset_version()
+    build = _build_stamp()
+    html = (html.replace("__STRIDE_VERSION__", f"Stride {APP_VERSION} · build {build}")
+                .replace("__STRIDE_VER__", APP_VERSION).replace("__STRIDE_BUILD__", build))
+    return re.sub(r'((?:href|src)="/static/[^"?]+\.(?:css|js))"', rf'\1?v={v}"', html)
 APP_NAME     = "Stride"
 APP_BUILT_BY = "David Findley"
 APP_YEAR     = "2025–2026"
-APP_STACK    = "Flask · Python · Strava API · Runna · Peloton"
+APP_STACK    = "Flask · Python · Garmin · Strava · Runna · Peloton · Claude"
 
 STRAVA_AUTH_URL  = "https://www.strava.com/oauth/authorize"
 STRAVA_TOKEN_URL = "https://www.strava.com/oauth/token"
@@ -100,7 +162,7 @@ CACHE_TTL = 900  # 15 minutes
 
 def cache_get(key):
     entry = _cache.get(key)
-    if entry and (datetime.now() - entry["ts"]).seconds < CACHE_TTL:
+    if entry and (datetime.now() - entry["ts"]).total_seconds() < CACHE_TTL:
         return entry["val"]
     return None
 
@@ -113,7 +175,8 @@ def mps_to_pace(mps):
     spm = 1609.344 / mps
     return f"{int(spm//60)}:{int(spm%60):02d}"
 def s_to_hms(s):
-    h,m,sec = int(s//3600),int((s%3600)//60),int(s%60)
+    s = int(round(s or 0))
+    h,m,sec = s//3600,(s%3600)//60,s%60
     return f"{h}h {m}m" if h else f"{m}m {sec}s"
 def ft(m): return round(m * 3.28084)
 def get_headers():
@@ -136,7 +199,7 @@ def _refresh_strava_token():
     if not refresh:
         return None
     try:
-        resp = requests.post(STRAVA_TOKEN_URL, data={
+        resp = http_post(STRAVA_TOKEN_URL, data={
             "client_id":     CLIENT_ID(),
             "client_secret": CLIENT_SECRET(),
             "refresh_token": refresh,
@@ -173,7 +236,7 @@ def _refresh_google_token():
     if not refresh_token:
         return None
     try:
-        resp = requests.post(GOOGLE_TOKEN_URL, data={
+        resp = http_post(GOOGLE_TOKEN_URL, data={
             "client_id":     GOOGLE_CLIENT_ID(),
             "client_secret": GOOGLE_CLIENT_SECRET(),
             "refresh_token": refresh_token,
@@ -182,39 +245,56 @@ def _refresh_google_token():
         data = resp.json()
         if "access_token" in data:
             _set_token("google_access_token", data["access_token"])
-            session["google_token_expiry"] = (
-                datetime.now() + timedelta(seconds=data.get("expires_in", 3600))
-            ).isoformat()
+            _set_token("google_token_expiry",
+                       (datetime.now() + timedelta(seconds=data.get("expires_in", 3600))).isoformat())
+            if data.get("refresh_token"):
+                _set_token("google_refresh_token", data["refresh_token"])
             return data["access_token"]
+        # invalid_grant = refresh token revoked/expired (Google expires them after
+        # 7 days while an OAuth app is in "Testing"): needs a fresh sign-in
+        log.warning("Google token refresh failed: %s", data.get("error"))
     except Exception:
-        pass
+        log.exception("Google token refresh error")
     return None
 
+STRIDE_DB = _read_env("STRIDE_DB") or os.path.join(HERE, "stride.db")
+RUN_TYPES = {"Run", "VirtualRun", "TrailRun"}
+
+
+def _strava_page(page, per_page, after):
+    params = {"per_page": per_page, "page": page}
+    if after:
+        params["after"] = after
+    try:
+        resp = http_get(f"{STRAVA_API_BASE}/athlete/activities", headers=get_headers(), params=params)
+    except requests.RequestException:
+        log.warning("Strava activities request failed", exc_info=True)
+        return None
+    if resp.status_code != 200:
+        log.warning("Strava activities returned %s: %s", resp.status_code, resp.text[:200])
+        return None
+    return resp.json()
+
+
+def strava_activities(types=None):
+    """Every Strava activity (local store, refreshed from Strava at most every 10 min)."""
+    import strava_store
+    try:
+        strava_store.sync(STRIDE_DB, _strava_page)
+    except Exception:
+        log.exception("Strava sync failed; using stored activities")
+    return strava_store.activities(STRIDE_DB, types)
+
+
 def fetch_all_runs():
-    """Fetch all training activities (not just runs) from Strava."""
+    """All training activities (runs, rides, strength, etc.)."""
     from fuel import TRAINING_TYPES
-    activities = []
-    for page in range(1, 5):
-        resp = requests.get(f"{STRAVA_API_BASE}/athlete/activities",
-            headers=get_headers(), params={"per_page":50,"page":page})
-        if resp.status_code != 200: break
-        data = resp.json()
-        activities.extend([a for a in data if a.get("type") in TRAINING_TYPES])
-        if len(data) < 50: break
-    return activities
+    return strava_activities(TRAINING_TYPES)
+
 
 def fetch_runs_only():
-    """Fetch only running activities from Strava — used for pace/performance metrics."""
-    RUN_TYPES = {"Run", "VirtualRun", "TrailRun"}
-    activities = []
-    for page in range(1, 5):
-        resp = requests.get(f"{STRAVA_API_BASE}/athlete/activities",
-            headers=get_headers(), params={"per_page":50,"page":page})
-        if resp.status_code != 200: break
-        data = resp.json()
-        activities.extend([a for a in data if a.get("type") in RUN_TYPES])
-        if len(data) < 50: break
-    return activities
+    """Runs only — used for pace/performance metrics."""
+    return strava_activities(RUN_TYPES)
 
 def compute_stats(runs):
     if not runs: return {}
@@ -315,9 +395,13 @@ def compute_stats(runs):
         if d>=21097 and t>0:
             p=t/d
             if pr_hm is None or p<pr_hm["p"]: pr_hm={"p":p,"time":t,"date":r["_dt"].strftime("%b %d, %Y"),"id":r["id"]}
-    def fmt_pr(pr):
+    def fmt_pr(pr, meters):
+        """Best average pace among runs at least this long, and the time that
+        pace works out to over the distance (Strava's list API has no split
+        best-efforts, so this is an estimate, not a recorded split)."""
         if not pr: return None
-        return {"pace":mps_to_pace(1/pr["p"]),"time":s_to_hms(pr["time"]),"date":pr["date"],"id":pr["id"]}
+        return {"pace": mps_to_pace(1/pr["p"]), "time": s_to_hms(pr["p"] * meters),
+                "date": pr["date"], "id": pr["id"], "estimated": True}
 
     run_dates = sorted(set(r["_dt"].date() for r in runs))
     best=cur=1
@@ -347,7 +431,7 @@ def compute_stats(runs):
         "totals": {"week":agg(tw),"month":agg(tm),"year":agg(ty),
                    "all_runs":len(runs),"all_miles":round(sum(m_to_mi(r["distance"]) for r in runs),1)},
         "streaks": {"current":cs,"best":best},
-        "prs": {"longest":pr_long,"5k":fmt_pr(pr_5k),"10k":fmt_pr(pr_10k),"half":fmt_pr(pr_hm)},
+        "prs": {"longest":pr_long,"5k":fmt_pr(pr_5k, 5000),"10k":fmt_pr(pr_10k, 10000),"half":fmt_pr(pr_hm, 21097.5)},
         "weekly_table":weekly_table,"monthly_chart":monthly_chart,
         "weekly_spark":weekly_spark,"pace_trend":pace_trend,
         "dist_dist":dist_dist,"recent":recent,
@@ -370,43 +454,24 @@ def decode_polyline(encoded):
         coords.append([lat/1e5, lng/1e5])
     return coords
 
-def compute_training_load(activity):
-    """Estimate training load (TSS proxy) and intensity."""
+def compute_training_load(activity, max_hr=190, floors=None):
+    """TRIMP-style load and intensity from average HR (fallback when the run
+    has no matching Garmin record)."""
     moving_time = activity.get("moving_time", 0)
-    avg_hr      = activity.get("average_heartrate")
-    max_hr      = activity.get("max_heartrate")
-    suffer      = activity.get("suffer_score")
-    distance    = activity.get("distance", 0)
-
-    # Intensity factor: use HR % of estimated max (190 default)
-    est_max_hr = 190
-    intensity = round((avg_hr / est_max_hr) * 100) if avg_hr else None
-
-    # Trimp-style load estimate
+    avg_hr = activity.get("average_heartrate")
+    intensity = round(avg_hr / max_hr * 100) if avg_hr else None
+    training_load = None
     if avg_hr and moving_time:
-        hr_ratio = avg_hr / est_max_hr
-        trimp = moving_time / 60 * hr_ratio * (0.64 * math.exp(1.92 * hr_ratio))
-        training_load = round(trimp)
-    else:
-        training_load = None
-
-    # HR zones (% of 190)
-    zones = {"z1":0,"z2":0,"z3":0,"z4":0,"z5":0}
-    if avg_hr:
-        pct = avg_hr / est_max_hr
-        if pct < 0.60:   zones["z1"] = 100
-        elif pct < 0.70: zones["z2"] = 100
-        elif pct < 0.80: zones["z3"] = 100
-        elif pct < 0.90: zones["z4"] = 100
-        else:            zones["z5"] = 100
-
+        ratio = avg_hr / max_hr
+        training_load = round(moving_time / 60 * ratio * (0.64 * math.exp(1.92 * ratio)))
     return {
-        "suffer_score":   suffer,
-        "training_load":  training_load,
-        "intensity_pct":  intensity,
-        "avg_hr":         avg_hr,
-        "max_hr":         max_hr,
-        "hr_zones":       zones,
+        "suffer_score":  activity.get("suffer_score"),
+        "training_load": training_load,
+        "load_source":   "trimp",
+        "intensity_pct": intensity,
+        "avg_hr":        avg_hr,
+        "max_hr":        activity.get("max_heartrate"),
+        "zone_minutes":  None,
     }
 
 def process_streams(streams_data):
@@ -441,10 +506,12 @@ def process_streams(streams_data):
     elev_ft   = [round(a*3.28084) for a in sample(alt_raw)] if alt_raw else []
     hr_pts    = sample(hr_raw)
     pace_pts  = []
+    # Below ~1 m/s (about 27 min/mi) you're standing or stopped: leave a gap
+    # instead of a huge pace value that flattens the chart's scale.
+    MIN_MOVING_MPS = 1.0
     for v in sample(vel_raw):
-        if v and v > 0:
-            spm = 1609.344 / v
-            pace_pts.append(round(spm))  # seconds per mile
+        if v and v >= MIN_MOVING_MPS:
+            pace_pts.append(round(1609.344 / v))  # seconds per mile
         else:
             pace_pts.append(None)
 
@@ -463,8 +530,8 @@ def process_streams(streams_data):
 # ── Routes ────────────────────────────────────────────────────────────────────
 @app.route("/")
 def index():
-    if not _get_token("access_token"): return render_template_string(LOGIN_PAGE)
-    return render_template_string(DASHBOARD_PAGE)
+    if not _get_token("access_token"): return _bust(render_template_string(LOGIN_PAGE))
+    return _bust(render_template_string(DASHBOARD_PAGE))
 
 @app.route("/login")
 def login():
@@ -476,7 +543,7 @@ def login():
 def callback():
     code = request.args.get("code")
     if not code: return "Auth failed", 400
-    resp = requests.post(STRAVA_TOKEN_URL, data={
+    resp = http_post(STRAVA_TOKEN_URL, data={
         "client_id":CLIENT_ID(),"client_secret":CLIENT_SECRET(),
         "code":code,"grant_type":"authorization_code"})
     data = resp.json()
@@ -490,7 +557,7 @@ def callback():
 @app.route("/api/stats")
 def api_stats():
     if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
-    cache_key = f"stats_{session.get('access_token', '')[:16]}"
+    cache_key = "stats"
     cached = cache_get(cache_key)
     if cached:
         return jsonify(cached)
@@ -499,10 +566,12 @@ def api_stats():
     cache_set(cache_key, stats)
     return jsonify(stats)
 
-@app.route("/api/cache/clear")
+@app.route("/api/cache/clear", methods=["POST"])
 def api_cache_clear():
+    import strava_store
     _cache.clear()
-    return jsonify({"ok": True, "message": "Cache cleared — next load will re-fetch from Strava"})
+    strava_store.mark_stale(STRIDE_DB)
+    return jsonify({"ok": True, "message": "Cache cleared — next load pulls new activities from Strava"})
 
 @app.route("/api/run/<int:run_id>")
 def api_run(run_id):
@@ -511,7 +580,7 @@ def api_run(run_id):
         return jsonify({"error": "not authenticated"}), 401
     try:
         # Fetch activity detail
-        act_resp = requests.get(f"{STRAVA_API_BASE}/activities/{run_id}",
+        act_resp = http_get(f"{STRAVA_API_BASE}/activities/{run_id}",
                                 headers=get_headers(), params={"include_all_efforts": False})
         if act_resp.status_code != 200:
             return jsonify({"error": f"Strava returned {act_resp.status_code}", "body": act_resp.text[:400]}), act_resp.status_code
@@ -522,7 +591,7 @@ def api_run(run_id):
         poly_coords = decode_polyline(poly) if poly else []
 
         # Fetch streams
-        streams_resp = requests.get(
+        streams_resp = http_get(
             f"{STRAVA_API_BASE}/activities/{run_id}/streams",
             headers=get_headers(),
             params={"keys": "distance,altitude,heartrate,velocity_smooth,latlng", "key_by_type": "false"})
@@ -537,9 +606,31 @@ def api_run(run_id):
 
         # Build summary
         dt = datetime.strptime(act["start_date_local"][:16], "%Y-%m-%dT%H:%M")
-        training = compute_training_load(act)
+        from garmin.profile import hr_profile
+        from garmin.sync import connect
+        from garmin.training import match_activity
+        gconn = connect(STRIDE_DB)
+        profile = hr_profile(gconn)
+        garmin = match_activity(gconn, act.get("start_date_local", ""))
+        gconn.close()
+        training = compute_training_load(act, profile["max_hr"], profile["floors"])
+        if garmin:
+            training.update({
+                "training_load": garmin["training_load"] or training["training_load"],
+                "load_source":   "garmin" if garmin["training_load"] else "trimp",
+                "zone_minutes":  garmin["zone_minutes"] if any(garmin["zone_minutes"]) else None,
+                "aerobic_te":    garmin["aerobic_te"],
+                "anaerobic_te":  garmin["anaerobic_te"],
+                "te_label":      garmin["te_label"],
+                "stride_cm":     garmin["stride_cm"],
+                "body_battery_delta": garmin["body_battery_delta"],
+            })
+        training["hr_floors"] = profile["floors"]
+        training["hr_max"] = profile["max_hr"]
+        # splits_standard = per mile; older/edited activities may only have km splits
+        split_unit = "mi" if act.get("splits_standard") else "km"
         splits = []
-        for sp in act.get("splits_metric", []):
+        for sp in act.get("splits_standard") or act.get("splits_metric", []):
             mi = sp.get("distance", 0)
             t  = sp.get("moving_time", 0)
             splits.append({
@@ -570,33 +661,14 @@ def api_run(run_id):
             "strava_url":   f"https://www.strava.com/activities/{run_id}",
             "training":     training,
             "splits":       splits,
+            "split_unit":   split_unit,
         }
 
         return jsonify({"summary": summary, "streams": streams})
 
     except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
+        return api_error(e)
 
-
-@app.route("/api/debug/run/<int:run_id>")
-def api_debug_run(run_id):
-    """Raw Strava responses — open in browser to diagnose errors."""
-    if not _get_token("access_token"):
-        return jsonify({"error": "not authenticated"}), 401
-    act_resp = requests.get(f"{STRAVA_API_BASE}/activities/{run_id}",
-                            headers=get_headers(), params={"include_all_efforts": False})
-    streams_resp = requests.get(
-        f"{STRAVA_API_BASE}/activities/{run_id}/streams",
-        headers=get_headers(),
-        params={"keys": "distance,altitude,heartrate,velocity_smooth,latlng", "key_by_type": "false"})
-    return jsonify({
-        "activity_status":  act_resp.status_code,
-        "activity_sample":  act_resp.json() if act_resp.status_code == 200 else act_resp.text[:600],
-        "streams_status":   streams_resp.status_code,
-        "streams_sample":   (streams_resp.json()[:2] if isinstance(streams_resp.json(), list)
-                             else streams_resp.json()) if streams_resp.status_code == 200 else streams_resp.text[:600],
-    })
 
 @app.route("/static/<path:filename>")
 def static_files(filename):
@@ -606,9 +678,10 @@ def static_files(filename):
 def logout():
     _clear_tokens(); session.clear(); return redirect("/")
 
+
 @app.route("/google/login")
 def google_login():
-    if not session.get("access_token"):
+    if not _get_token("access_token"):
         return redirect("/")
     import urllib.parse
     params = {
@@ -627,7 +700,7 @@ def google_callback():
     code = request.args.get("code")
     if not code:
         return "Google auth failed — no code returned", 400
-    resp = requests.post(GOOGLE_TOKEN_URL, data={
+    resp = http_post(GOOGLE_TOKEN_URL, data={
         "client_id":     GOOGLE_CLIENT_ID(),
         "client_secret": GOOGLE_CLIENT_SECRET(),
         "code":          code,
@@ -640,397 +713,371 @@ def google_callback():
     _set_token("google_access_token",  data["access_token"])
     _set_token("google_refresh_token", data.get("refresh_token", ""))
     _set_token("google_token_expiry",  (datetime.now() + timedelta(seconds=data.get("expires_in", 3600))).isoformat())
+    _cache.pop("runna", None)
     return redirect("/")
 
 @app.route("/google/disconnect")
 def google_disconnect():
-    _set_token("google_access_token", ""); session.pop("google_access_token", None)
-    session.pop("google_refresh_token", None)
-    session.pop("google_token_expiry", None)
+    _clear_tokens(["google_access_token", "google_refresh_token", "google_token_expiry"])
+    _cache.pop("runna", None)
     return redirect("/")
 
-@app.route("/api/google/status")
-def api_google_status():
-    connected = bool(_get_token("google_access_token"))
-    return jsonify({"connected": connected})
+# ── Schedule merge: Strava activities + Runna calendar, keyed by date ─────────
+RUN_ACTIVITY_TYPES = ("Run", "VirtualRun", "TrailRun")
+RUN_MATCH_TOLERANCE = 0.25   # planned vs actual distance, as a fraction of planned
+_DAY_RANK = {"rest": 0, "easy": 1, "moderate": 2, "hard": 3, "long": 4}
 
-@app.route("/api/google/calendar/runna")
-def api_google_calendar_runna():
-    if not _get_token("access_token"):
-        return jsonify({"error": "not authenticated"}), 401
+
+def _parse_distance_mi(title, description=""):
+    """Planned distance in miles from a Runna title (preferred) or description."""
+    import re as _re
+    def _find(text):
+        vals = []
+        for num, unit in _re.findall(r'(\d+(?:[.,]\d+)?)\s*(km|kilometers?|miles?|mi)\b', text or "", _re.I):
+            v = float(num.replace(",", "."))
+            vals.append(v * 0.621371 if unit.lower().startswith("k") else v)
+        return vals
+    vals = _find(title) or _find(_re.sub(r"<[^>]+>", " ", description or ""))
+    return round(max(vals), 2) if vals else 0.0
+
+
+def _google_get(url, **kwargs):
+    """GET against Google with the stored token; on 401, refresh the token and retry once."""
     headers = get_google_headers()
     if not headers:
-        return jsonify({"connected": False, "events": []})
-    try:
-        cal_resp = requests.get(
-            f"{GOOGLE_CAL_BASE}/users/me/calendarList",
-            headers=headers
-        )
-        if cal_resp.status_code == 401:
-            _set_token("google_access_token", ""); session.pop("google_access_token", None)
-            return jsonify({"connected": False, "events": []})
-        if cal_resp.status_code != 200:
-            return jsonify({"error": f"Calendar list error: {cal_resp.status_code}"}), 500
-        calendars = cal_resp.json().get("items", [])
-        runna_cal = next(
-            (c for c in calendars if "runna" in c.get("summary", "").lower()),
-            None
-        )
-        if not runna_cal:
-            return jsonify({
-                "connected": True,
-                "runna_found": False,
-                "events": [],
-                "message": "No calendar named 'Runna' found."
-            })
-        cal_id = runna_cal["id"]
-        now = datetime.utcnow()
-        time_min = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-        time_max = (now + timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        events_resp = requests.get(
-            f"{GOOGLE_CAL_BASE}/calendars/{cal_id}/events",
-            headers=headers,
-            params={
-                "timeMin":      time_min,
-                "timeMax":      time_max,
-                "singleEvents": "true",
-                "orderBy":      "startTime",
-                "maxResults":   30,
-            }
-        )
-        if events_resp.status_code != 200:
-            return jsonify({"error": f"Events fetch error: {events_resp.status_code}"}), 500
-        raw_events = events_resp.json().get("items", [])
-        from fuel import classify_runna_event, DAY_TYPE_COLOR
-        parsed = []
-        for ev in raw_events:
-            title = ev.get("summary", "")
-            if not title:
-                continue
-            start = ev.get("start", {})
-            date_str = start.get("date") or start.get("dateTime", "")[:10]
-            if not date_str:
-                continue
-            day_type = classify_runna_event(title)
-            parsed.append({
-                "date":     date_str,
+        return None
+    resp = http_get(url, headers=headers, **kwargs)
+    if resp.status_code == 401:
+        token = _refresh_google_token()
+        if not token:
+            return resp
+        resp = http_get(url, headers={"Authorization": f"Bearer {token}"}, **kwargs)
+    return resp
+
+
+def fetch_runna_events(now, past_days=7, future_days=14):
+    """
+    Runna calendar events from `past_days` ago to `future_days` ahead.
+    Returns (events, status); status is "ok", "not_connected", "no_calendar",
+    "auth_expired" (token rejected and could not be refreshed) or "error".
+    """
+    from fuel import classify_runna_event
+    if not _get_token("google_access_token"):
+        return [], "not_connected"
+    cal_resp = _google_get(f"{GOOGLE_CAL_BASE}/users/me/calendarList")
+    if cal_resp is None or cal_resp.status_code == 401:
+        print("[runna] Google token rejected and could not be refreshed", flush=True)
+        return [], "auth_expired"
+    if cal_resp.status_code != 200:
+        print(f"[runna] calendarList failed: {cal_resp.status_code} {cal_resp.text[:200]}", flush=True)
+        return [], "error"
+    runna_cal = next((c for c in cal_resp.json().get("items", [])
+                      if "runna" in c.get("summary", "").lower()), None)
+    if not runna_cal:
+        return [], "no_calendar"
+    start = (now - timedelta(days=past_days)).replace(hour=0, minute=0, second=0, microsecond=0)
+    ev_resp = _google_get(
+        f"{GOOGLE_CAL_BASE}/calendars/{runna_cal['id']}/events",
+        params={
+            "timeMin":      start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "timeMax":      (now + timedelta(days=future_days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "singleEvents": "true",
+            "orderBy":      "startTime",
+            "maxResults":   100,
+        }
+    )
+    if ev_resp is None or ev_resp.status_code != 200:
+        print(f"[runna] events fetch failed: {ev_resp is not None and ev_resp.status_code}", flush=True)
+        return [], "error"
+    events = []
+    for ev in ev_resp.json().get("items", []):
+        title = ev.get("summary", "")
+        st    = ev.get("start", {})
+        ds    = st.get("date") or st.get("dateTime", "")[:10]
+        if title and ds:
+            events.append({
+                "date":     ds,
                 "title":    title,
-                "day_type": day_type,
-                "color":    DAY_TYPE_COLOR.get(day_type, "yellow"),
+                "day_type": classify_runna_event(title, ev.get("description", "")),
+                "miles":    _parse_distance_mi(title, ev.get("description", "")),
             })
-        return jsonify({
-            "connected":     True,
-            "runna_found":   True,
-            "calendar_name": runna_cal.get("summary", "Runna"),
-            "events":        parsed,
+    return events, "ok"
+
+
+def merge_schedule(strava_acts, runna_events):
+    """
+    Merge Strava activities and Runna planned workouts by date.
+    Returns {date: [entry, ...]} where entry["status"] is:
+      completed - Strava run matched a Runna workout (same day, run type, distance
+                  within RUN_MATCH_TOLERANCE); carries the actual Strava data
+      unplanned - Strava activity with no matching Runna workout
+      planned   - Runna workout with no matching Strava run
+    """
+    from fuel import classify_activity
+    by_date = {}
+
+    strava_by_date = defaultdict(list)
+    for a in strava_acts:
+        strava_by_date[a["start_date_local"][:10]].append(a)
+    runna_by_date = defaultdict(list)
+    for ev in runna_events:
+        runna_by_date[ev["date"]].append(ev)
+
+    for ds in set(strava_by_date) | set(runna_by_date):
+        acts, plans = strava_by_date.get(ds, []), runna_by_date.get(ds, [])
+
+        # One-to-one match, closest distance first
+        pairs = []
+        for pi, pl in enumerate(plans):
+            if pl["day_type"] == "rest":
+                continue
+            for ai, a in enumerate(acts):
+                if a.get("type") not in RUN_ACTIVITY_TYPES:
+                    continue
+                actual = m_to_mi(a["distance"])
+                if pl["miles"] > 0:
+                    diff = abs(actual - pl["miles"]) / pl["miles"]
+                    if diff > RUN_MATCH_TOLERANCE:
+                        continue
+                else:
+                    diff = 1.0   # no planned distance to compare; match on day + type only
+                pairs.append((diff, pi, ai))
+        pairs.sort()
+        match, used_p, used_a = {}, set(), set()
+        for _, pi, ai in pairs:
+            if pi not in used_p and ai not in used_a:
+                match[pi] = ai; used_p.add(pi); used_a.add(ai)
+
+        def strava_entry(a, status):
+            at    = a.get("type", "Run")
+            miles = m_to_mi(a["distance"])
+            is_run = at in RUN_ACTIVITY_TYPES
+            return {
+                "status":        status,
+                "source":        "strava",
+                "title":         a.get("name", "Activity"),
+                "activity_type": at,
+                "miles":         miles if is_run else 0.0,
+                "distance_mi":   miles,
+                "day_type":      classify_activity(at, miles, a.get("average_heartrate"), a.get("moving_time", 0)),
+                "moving_time":   a.get("moving_time", 0),
+                "pace":          mps_to_pace(a.get("average_speed")) if is_run else None,
+                "avg_hr":        a.get("average_heartrate"),
+                "strava_id":     a.get("id"),
+            }
+
+        entries = []
+        for pi, pl in enumerate(plans):
+            if pi in match:
+                e = strava_entry(acts[match[pi]], "completed")
+                e["planned_title"] = pl["title"]
+                e["planned_miles"] = pl["miles"]
+                entries.append(e)
+            else:
+                entries.append({
+                    "status": "planned", "source": "runna", "title": pl["title"],
+                    "activity_type": None, "miles": pl["miles"], "distance_mi": pl["miles"],
+                    "day_type": pl["day_type"],
+                })
+        for ai, a in enumerate(acts):
+            if ai not in used_a:
+                entries.append(strava_entry(a, "unplanned"))
+        by_date[ds] = entries
+    return by_date
+
+
+def primary_entry(entries, is_past, is_today):
+    """The entry that drives fuel/peloton planning: biggest load that is done or still to come."""
+    counted = [e for e in entries
+               if e["status"] in ("completed", "unplanned")
+               or (e["status"] == "planned" and not is_past)]
+    if not counted:
+        return None
+    return max(counted, key=lambda e: (_DAY_RANK.get(e["day_type"], 0), e["distance_mi"] or 0))
+
+
+_RANK_TYPE = {v: k for k, v in _DAY_RANK.items()}
+
+
+def day_fuel_type(entries, is_past, is_today):
+    """Fuel day type for everything on a day, not just its biggest session.
+    A second real session (easy or more; short walks classify as rest) moves
+    the day up one level, capped at hard unless one session is itself long.
+    Returns (day_type, [titles of sessions counted])."""
+    counted = [e for e in entries
+               if (e["status"] in ("completed", "unplanned") or (e["status"] == "planned" and not is_past))
+               and _DAY_RANK.get(e["day_type"], 0) >= 1]
+    if not counted:
+        return None, []
+    ranks = sorted((_DAY_RANK[e["day_type"]] for e in counted), reverse=True)
+    # Stacking sessions tops out at hard; only a long session makes a long day
+    rank = min(ranks[0] + (1 if len(ranks) > 1 else 0), max(ranks[0], _DAY_RANK["hard"]))
+    return _RANK_TYPE[rank], [e["title"] for e in counted]
+
+
+def _apply_hr_profile():
+    """Point fuel.py's HR-based day classification at the athlete's real max HR."""
+    import fuel
+    try:
+        from garmin.profile import hr_profile
+        from garmin.sync import connect
+        conn = connect(STRIDE_DB)
+        fuel.EST_MAX_HR = hr_profile(conn)["max_hr"]
+        conn.close()
+    except Exception:
+        log.warning("HR profile unavailable; using max HR %s", fuel.EST_MAX_HR, exc_info=True)
+    return fuel.EST_MAX_HR
+
+
+def _runna_events_cached(now):
+    hit = cache_get("runna")
+    if hit is not None:
+        return hit
+    result = fetch_runna_events(now)
+    # Cache failures too, so an expired Google token isn't re-tried on every
+    # page load; connecting Google clears this entry.
+    cache_set("runna", result)
+    return result
+
+
+STRAVA_SPORT = {"Run": "run", "VirtualRun": "run", "TrailRun": "run", "Ride": "ride", "VirtualRide": "ride",
+                "EBikeRide": "ride", "WeightTraining": "strength", "Workout": "burn",
+                "HighIntensityIntervalTraining": "burn", "Crossfit": "burn", "CircuitTraining": "burn"}
+PLAN_SPORT_LABEL = {"run": "Run", "ride": "Ride", "burn": "Burn", "strength": "Strength", "other": "Session"}
+
+
+def _plan_day_type(s):
+    """Fuel day type for a winter-plan session (what the carbs should support)."""
+    sport, m, key = s.get("sport"), s.get("minutes") or 0, s.get("key")
+    title = (s.get("title") or "").lower()
+    if sport == "run":
+        return "long" if m >= 75 else "moderate" if key or m >= 50 else "easy"
+    if sport == "ride":
+        if m >= 90:
+            return "long"
+        if any(k in title for k in ("structured", "interval", "threshold", "vo2", "race", "ftp")):
+            return "hard"
+        return "moderate" if m >= 45 else "easy"
+    if sport == "burn":
+        # Lower-body and HIIT classes burn more glycogen than upper/core ones
+        return "hard" if s.get("focus_kind") in ("legs", "cardio", "posterior") else "moderate"
+    return "easy"
+
+
+def _winter_plan_entries(d, done_today):
+    """Planned entries from winter_plan.json for a date (today or later), minus
+    anything already done today in the same sport."""
+    from garmin.plan import load_plan, sessions_for
+    pl = load_plan()
+    out = []
+    from garmin.focus import focus_info
+    day = d.date() if hasattr(d, "date") else d
+    info = focus_info(pl, day)
+    for s in sessions_for(pl, day):
+        if s.get("optional") or s.get("sport") in done_today:
+            continue
+        if s.get("sport") == "burn" and info:
+            s = {**s, "focus_kind": info["kind"], "title": f"{s['title']} ({info['label']})"}
+        out.append({"status": "planned", "source": "plan", "title": s["title"],
+                    "activity_type": PLAN_SPORT_LABEL.get(s.get("sport"), "Session"),
+                    "miles": 0.0, "distance_mi": 0.0, "minutes": s.get("minutes"),
+                    "day_type": _plan_day_type(s)})
+    return out
+
+
+def build_plan_days(with_peloton=True):
+    """The 21-day schedule (past 7, today, next 13) shared by Fuel, Meals and Train.
+    Each day: merged Strava + Runna entries, a day type, macro targets and
+    (optionally) a Peloton suggestion for open days."""
+    from fuel import plan_day
+    _apply_hr_profile()
+    try:  # keep Burn-focus auto-fill current so fuel sees the same week as Train
+        garmin_routes.refresh_autofill()
+    except Exception:  # noqa: BLE001
+        log.warning("plan auto-fill unavailable", exc_info=True)
+    weight_lbs = float(_read_env("ATHLETE_WEIGHT_LBS", "185"))
+    runs = fetch_all_runs()
+    now = datetime.now()
+    runna_events, runna_status = _runna_events_cached(now)
+    schedule = merge_schedule(runs, runna_events)
+
+    days = []
+    for offset in range(-7, 14):
+        d = now + timedelta(days=offset)
+        ds = d.strftime("%Y-%m-%d")
+        is_past, is_today = offset < 0, offset == 0
+        entries = list(schedule.get(ds, []))
+        # Winter plan sessions count too, so fuel matches Train. On days Runna
+        # plans a run, Runna owns the running but Zwift/Burn/strength still count.
+        if not is_past:
+            done = {STRAVA_SPORT.get(e.get("activity_type")) for e in entries if e["source"] == "strava"}
+            if any(e["source"] == "runna" for e in entries):
+                done.add("run")
+            entries += _winter_plan_entries(d, done)
+        pe = primary_entry(entries, is_past, is_today)
+        fuel_sessions = []
+        if pe:
+            day_type, source, run_name = pe["day_type"], pe["source"], pe["title"]
+            run_miles = pe["miles"] if pe["source"] == "strava" else 0.0
+            combined, fuel_sessions = day_fuel_type(entries, is_past, is_today)
+            if combined:
+                day_type = combined
+        else:
+            day_type, source, run_name, run_miles = "rest", "rest", None, 0.0
+
+        peloton_rec = peloton_category = None
+        if with_peloton and day_type == "rest" and source == "rest":
+            peloton_rec = _peloton_for_open_day(days, schedule, d, offset)
+            peloton_category = peloton_rec["category"] if peloton_rec else None
+
+        day_plan = plan_day(ds, weight_lbs, day_type, source, run_name, run_miles,
+                            peloton_category=peloton_category)
+        day_plan.update({
+            "is_today": is_today, "is_past": is_past, "is_future": offset > 0,
+            "dow": d.strftime("%a"), "display_date": d.strftime("%b %d"),
+            "peloton": peloton_rec, "entries": entries,
+            "fuel_sessions": fuel_sessions,
         })
-    except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
+        days.append(day_plan)
+    return days, weight_lbs, runna_status
+
+
+def _peloton_for_open_day(days_so_far, schedule, d, offset):
+    """Pick a Peloton class for a day with nothing scheduled, based on the
+    previous training day and the next planned one."""
+    try:
+        from peloton import recommend_workout
+        prev_idx = next((i for i in range(len(days_so_far) - 1, -1, -1)
+                         if days_so_far[i].get("day_type") not in ("rest", None)), None)
+        prev_type = days_so_far[prev_idx]["day_type"] if prev_idx is not None else "rest"
+        days_since = max(1, len(days_so_far) - prev_idx) if prev_idx is not None else 99
+        next_type, days_until = "rest", 99
+        for look in range(1, 8):
+            fe = primary_entry(schedule.get((d + timedelta(days=look)).strftime("%Y-%m-%d"), []), False, False)
+            if fe:
+                next_type, days_until = fe["day_type"], look
+                break
+        return recommend_workout(day_offset=offset, prev_run_type=prev_type, next_run_type=next_type,
+                                 days_since_run=days_since, days_until_run=days_until)
+    except Exception:
+        log.warning("Peloton recommendation failed", exc_info=True)
+        return None
+
 
 @app.route("/api/fuel/plan")
 def api_fuel_plan():
     if not _get_token("access_token"):
         return jsonify({"error": "not authenticated"}), 401
     try:
-        from fuel import classify_day, plan_day, DAY_TYPE_COLOR
-
-        weight_lbs = float(_read_env("ATHLETE_WEIGHT_LBS", "185"))
-
-        # ── Past 7 days from Strava ──────────────────────────────────────
-        runs = fetch_all_runs()
-        now  = datetime.now()
-        for r in runs:
-            r["_dt"] = datetime.strptime(r["start_date_local"][:10], "%Y-%m-%d")
-
-        # Build a lookup: date string → run
-        run_by_date = {}
-        for r in runs:
-            ds = r["_dt"].strftime("%Y-%m-%d")
-            # keep the longest run if multiple on same day
-            if ds not in run_by_date or r["distance"] > run_by_date[ds]["distance"]:
-                run_by_date[ds] = r
-
-        # ── Next 14 days from Runna calendar ────────────────────────────
-        runna_by_date = {}
-        google_connected = bool(_get_token("google_access_token"))
-        if google_connected:
-            headers = get_google_headers()
-            if headers:
-                cal_resp = requests.get(
-                    f"{GOOGLE_CAL_BASE}/users/me/calendarList",
-                    headers=headers
-                )
-                if cal_resp.status_code == 200:
-                    calendars = cal_resp.json().get("items", [])
-                    runna_cal = next(
-                        (c for c in calendars if "runna" in c.get("summary", "").lower()),
-                        None
-                    )
-                    if runna_cal:
-                        from fuel import classify_runna_event
-                        time_min = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-                        time_max = (now + timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                        ev_resp  = requests.get(
-                            f"{GOOGLE_CAL_BASE}/calendars/{runna_cal['id']}/events",
-                            headers=headers,
-                            params={
-                                "timeMin":      time_min,
-                                "timeMax":      time_max,
-                                "singleEvents": "true",
-                                "orderBy":      "startTime",
-                                "maxResults":   30,
-                            }
-                        )
-                        if ev_resp.status_code == 200:
-                            for ev in ev_resp.json().get("items", []):
-                                title = ev.get("summary", "")
-                                start = ev.get("start", {})
-                                ds    = start.get("date") or start.get("dateTime", "")[:10]
-                                if title and ds:
-                                    runna_by_date[ds] = {
-                                        "title":    title,
-                                        "day_type": classify_runna_event(title),
-                                    }
-
-        # ── Build 21-day plan (past 7 + today + future 13) ──────────────
-        days = []
-        for offset in range(-7, 14):
-            d     = now + timedelta(days=offset)
-            ds    = d.strftime("%Y-%m-%d")
-            is_past   = offset < 0
-            is_today  = offset == 0
-            is_future = offset > 0
-
-            # Determine day type and source
-            if ds in run_by_date and (is_past or is_today):
-                r            = run_by_date[ds]
-                miles        = m_to_mi(r["distance"])
-                avg_hr       = r.get("average_heartrate")
-                mov_time     = r.get("moving_time", 0)
-                activity_type = r.get("type", "Run")
-                from fuel import classify_activity
-                day_type     = classify_activity(activity_type, miles, avg_hr, mov_time)
-                source       = "strava"
-                run_name     = r.get("name", "Activity")
-                run_miles    = miles if activity_type in ("Run","VirtualRun","TrailRun") else 0.0
-            elif ds in runna_by_date:
-                # Planned workout from Runna calendar
-                day_type  = runna_by_date[ds]["day_type"]
-                source    = "runna"
-                run_name  = runna_by_date[ds]["title"]
-                run_miles = 0.0
-            else:
-                # No data — rest day
-                day_type  = "rest"
-                source    = "rest"
-                run_name  = None
-                run_miles = 0.0
-
-            # ── Peloton recommendation for rest days ──────────────────
-            peloton_rec      = None
-            peloton_category = None
-            if day_type == "rest" and source == "rest":
-                try:
-                    from peloton import recommend_workout
-
-                    # Find most recent past run from already-built days list
-                    prev_run_day = next(
-                        (x for x in reversed(days) if x.get("day_type") not in ("rest", None)),
-                        None
-                    )
-                    prev_type  = prev_run_day["day_type"] if prev_run_day else "rest"
-                    # days_since = how many loop steps back the prev run was
-                    days_since = (days[-1:] and len(days) - 1 - next(
-                        (i for i, x in enumerate(days) if x is prev_run_day), len(days)
-                    )) if prev_run_day else 99
-                    days_since = max(1, days_since) if prev_run_day else 99
-
-                    # Look ahead for next run in both runna calendar and run_by_date
-                    next_run_type = "rest"
-                    days_until    = 99
-                    for look in range(1, 8):
-                        future_ds = (d + timedelta(days=look)).strftime("%Y-%m-%d")
-                        if future_ds in runna_by_date:
-                            next_run_type = runna_by_date[future_ds]["day_type"]
-                            days_until    = look
-                            break
-                        if future_ds in run_by_date:
-                            r2 = run_by_date[future_ds]
-                            from fuel import classify_activity
-                            next_run_type = classify_activity(
-                                r2.get("type","Run"), m_to_mi(r2["distance"]),
-                                r2.get("average_heartrate"), r2.get("moving_time",0)
-                            )
-                            days_until = look
-                            break
-
-                    peloton_rec = recommend_workout(
-                        day_offset     = offset,
-                        prev_run_type  = prev_type,
-                        next_run_type  = next_run_type,
-                        days_since_run = days_since,
-                        days_until_run = days_until,
-                    )
-                    peloton_category = peloton_rec["category"] if peloton_rec else None
-                except Exception:
-                    pass
-
-            day_plan = plan_day(ds, weight_lbs, day_type, source, run_name, run_miles,
-                                peloton_category=peloton_category)
-            day_plan["is_today"]      = is_today
-            day_plan["is_past"]       = is_past
-            day_plan["is_future"]     = is_future
-            day_plan["dow"]           = d.strftime("%a")
-            day_plan["display_date"]  = d.strftime("%b %d")
-            day_plan["peloton"]       = peloton_rec
-            days.append(day_plan)
-
+        days, weight_lbs, runna_status = build_plan_days(with_peloton=True)
         return jsonify({
             "days":             days,
             "weight_lbs":       weight_lbs,
-            "google_connected": google_connected,
+            "google_connected": bool(_get_token("google_access_token")),
+            "runna_status":     runna_status,
         })
-
     except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
-
-@app.route("/api/training/week")
-def api_training_week():
-    """
-    Returns this week's complete training plan:
-    - Run days from Strava + Runna calendar (from fuel plan)
-    - Peloton workout recommendations for non-run days
-    - Core add-ons included where appropriate
-    """
-    if not _get_token("access_token"):
-        return jsonify({"error": "not authenticated"}), 401
-    try:
-        from fuel import classify_day, classify_runna_event, plan_day, DAY_TYPE_COLOR, classify_activity, TRAINING_TYPES
-        from peloton import build_weekly_plan, refresh_cache, get_cache_status
-
-        weight_lbs = float(_read_env("ATHLETE_WEIGHT_LBS", "185"))
-
-        # ── Fetch Strava activities ──────────────────────────────────────
-        runs = fetch_all_runs()
-        now  = datetime.now()
-        for r in runs:
-            r["_dt"] = datetime.strptime(r["start_date_local"][:10], "%Y-%m-%d")
-
-        run_by_date = {}
-        for r in runs:
-            ds = r["_dt"].strftime("%Y-%m-%d")
-            if ds not in run_by_date or r["distance"] > run_by_date[ds]["distance"]:
-                run_by_date[ds] = r
-
-        # ── Fetch Runna calendar ─────────────────────────────────────────
-        runna_by_date = {}
-        google_connected = bool(_get_token("google_access_token"))
-        if google_connected:
-            headers = get_google_headers()
-            if headers:
-                cal_resp = requests.get(
-                    f"{GOOGLE_CAL_BASE}/users/me/calendarList", headers=headers
-                )
-                if cal_resp.status_code == 200:
-                    calendars = cal_resp.json().get("items", [])
-                    runna_cal = next(
-                        (c for c in calendars if "runna" in c.get("summary", "").lower()), None
-                    )
-                    if runna_cal:
-                        time_min = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-                        time_max = (now + timedelta(days=14)).strftime("%Y-%m-%dT%H:%M:%SZ")
-                        ev_resp  = requests.get(
-                            f"{GOOGLE_CAL_BASE}/calendars/{runna_cal['id']}/events",
-                            headers=headers,
-                            params={
-                                "timeMin": time_min, "timeMax": time_max,
-                                "singleEvents": "true", "orderBy": "startTime",
-                                "maxResults": 30,
-                            }
-                        )
-                        if ev_resp.status_code == 200:
-                            for ev in ev_resp.json().get("items", []):
-                                title = ev.get("summary", "")
-                                start = ev.get("start", {})
-                                ds    = start.get("date") or start.get("dateTime", "")[:10]
-                                if title and ds:
-                                    runna_by_date[ds] = {
-                                        "title":    title,
-                                        "day_type": classify_runna_event(title),
-                                    }
-
-        # ── Build 21-day fuel plan (reuse same logic) ────────────────────
-        fuel_days = []
-        for offset in range(-7, 14):
-            d   = now + timedelta(days=offset)
-            ds  = d.strftime("%Y-%m-%d")
-            is_past   = offset < 0
-            is_today  = offset == 0
-            is_future = offset > 0
-
-            if ds in run_by_date and (is_past or is_today):
-                r             = run_by_date[ds]
-                miles         = m_to_mi(r["distance"])
-                avg_hr        = r.get("average_heartrate")
-                mov_time      = r.get("moving_time", 0)
-                activity_type = r.get("type", "Run")
-                day_type      = classify_activity(activity_type, miles, avg_hr, mov_time)
-                source        = "strava"
-                run_name      = r.get("name", "Activity")
-                run_miles     = miles if activity_type in ("Run","VirtualRun","TrailRun") else 0.0
-            elif ds in runna_by_date:
-                day_type  = runna_by_date[ds]["day_type"]
-                source    = "runna"
-                run_name  = runna_by_date[ds]["title"]
-                run_miles = 0.0
-            else:
-                day_type  = "rest"
-                source    = "rest"
-                run_name  = None
-                run_miles = 0.0
-
-            day_plan = plan_day(ds, weight_lbs, day_type, source, run_name, run_miles)
-            day_plan["is_today"]      = is_today
-            day_plan["is_past"]       = is_past
-            day_plan["is_future"]     = is_future
-            day_plan["dow"]           = d.strftime("%a")
-            day_plan["display_date"]  = d.strftime("%b %d")
-            fuel_days.append(day_plan)
-
-        # ── Build weekly training plan with Peloton recommendations ──────
-        weekly = build_weekly_plan(fuel_days)
-
-        # ── Ensure cache is initialized ──────────────────────────────────
-        status = get_cache_status()
-        if not status.get("refreshed_at"):
-            refresh_cache()
-            status = get_cache_status()
-
-        return jsonify({
-            "week":             weekly,
-            "google_connected": google_connected,
-            "cache_status":     status,
-            "weight_lbs":       weight_lbs,
-        })
-
-    except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
-
-
-@app.route("/api/peloton/refresh", methods=["POST"])
-def api_peloton_refresh():
-    """Manually refresh the Peloton class cache."""
-    if not _get_token("access_token"):
-        return jsonify({"error": "not authenticated"}), 401
-    try:
-        from peloton import refresh_cache
-        status = refresh_cache()
-        return jsonify({"ok": True, "status": status})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        return api_error(e)
 
 
 @app.route("/api/fuel/weight", methods=["POST"])
@@ -1089,59 +1136,6 @@ def api_meals():
         return jsonify({"error": "meals.json not found — add it to your Stride folder"}), 404
     except Exception as e:
         return jsonify({"error": str(e)}), 500
-
-
-@app.route("/api/summary/week")
-def api_weekly_summary():
-    """Monday morning weekly digest — last week's stats + AI insight."""
-    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
-    try:
-        runs = fetch_runs_only()
-        now  = datetime.now()
-        # Find last week's Monday-Sunday
-        days_since_mon = now.weekday()
-        this_mon = now - timedelta(days=days_since_mon)
-        last_mon = this_mon - timedelta(days=7)
-        last_sun = this_mon - timedelta(days=1)
-
-        last_week = [r for r in runs if
-            last_mon.date() <= datetime.strptime(r["start_date_local"][:10], "%Y-%m-%d").date() <= last_sun.date()]
-        this_week = [r for r in runs if
-            datetime.strptime(r["start_date_local"][:10], "%Y-%m-%d").date() >= this_mon.date()]
-
-        def week_stats(wk):
-            if not wk: return {"miles":0,"runs":0,"time":0,"avg_hr":None,"longest":0}
-            miles   = sum(m_to_mi(r["distance"]) for r in wk)
-            time_s  = sum(r.get("moving_time",0) for r in wk)
-            hrs     = [r["average_heartrate"] for r in wk if r.get("average_heartrate")]
-            longest = max((m_to_mi(r["distance"]) for r in wk), default=0)
-            return {
-                "miles":   round(miles,1),
-                "runs":    len(wk),
-                "time":    round(time_s/3600,1),
-                "avg_hr":  round(sum(hrs)/len(hrs)) if hrs else None,
-                "longest": round(longest,1),
-            }
-
-        lw = week_stats(last_week)
-        tw = week_stats(this_week)
-
-        # Week over week deltas
-        delta_miles = round(lw["miles"] - (week_stats([r for r in runs if
-            (this_mon - timedelta(days=14)).date() <=
-            datetime.strptime(r["start_date_local"][:10], "%Y-%m-%d").date() <=
-            (this_mon - timedelta(days=8)).date()])["miles"]), 1)
-
-        return jsonify({
-            "last_week":   lw,
-            "this_week":   tw,
-            "delta_miles": delta_miles,
-            "week_label":  last_mon.strftime("%b %d") + " – " + last_sun.strftime("%b %d"),
-            "today_dow":   now.strftime("%A"),
-        })
-    except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
 
 
 @app.route("/api/weight/history", methods=["GET","POST"])
@@ -1239,82 +1233,40 @@ def api_shoes():
 
 @app.route("/api/hr/zones")
 def api_hr_zones():
-    """HR zone distribution over last N weeks."""
+    """Time in HR zones over the last N weeks, from the watch's own zone timers
+    (all training, walking excluded), with the zone boundaries in bpm."""
     if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
     try:
-        weeks = int(request.args.get("weeks", 4))
-        runs  = fetch_runs_only()
-        now   = datetime.now()
-        cutoff = now - timedelta(weeks=weeks)
-        recent = [r for r in runs if
-            datetime.strptime(r["start_date_local"][:10], "%Y-%m-%d") >= cutoff]
-
-        zones = {"z1":0,"z2":0,"z3":0,"z4":0,"z5":0}
-        zone_labels = {"z1":"Z1 <60%","z2":"Z2 60-70%","z3":"Z3 70-80%","z4":"Z4 80-90%","z5":"Z5 90%+"}
-        zone_colors = {"z1":"#3b82f6","z2":"#22c55e","z3":"#eab308","z4":"#f97316","z5":"#ef4444"}
-        total_time  = 0
-
-        for r in recent:
-            avg_hr   = r.get("average_heartrate")
-            mov_time = r.get("moving_time", 0)
-            if not avg_hr or not mov_time: continue
-            pct = avg_hr / 190
-            if pct < 0.60:   zones["z1"] += mov_time
-            elif pct < 0.70: zones["z2"] += mov_time
-            elif pct < 0.80: zones["z3"] += mov_time
-            elif pct < 0.90: zones["z4"] += mov_time
-            else:             zones["z5"] += mov_time
-            total_time += mov_time
-
-        # Convert to percentages and minutes
-        result = []
-        for zk, zt in zones.items():
-            pct_val = round(zt / total_time * 100) if total_time > 0 else 0
-            result.append({
-                "zone":    zk,
-                "label":   zone_labels[zk],
-                "color":   zone_colors[zk],
-                "minutes": round(zt / 60),
-                "pct":     pct_val,
-            })
-
-        # Weekly zone breakdown for trend chart
+        from garmin.profile import hr_profile
+        from garmin.sync import connect
+        from garmin.training import zone_distribution
+        weeks = max(1, min(int(request.args.get("weeks", 4)), 26))
+        conn = connect(STRIDE_DB)
+        dist = zone_distribution(conn, weeks)
+        prof = hr_profile(conn)
+        conn.close()
+        f = prof["floors"]
+        names = ["Warm-up", "Easy", "Aerobic", "Threshold", "Maximum"]
+        bounds = [f"{f[i]}–{f[i+1]-1} bpm" if i < 4 else f"{f[4]}+ bpm" for i in range(5)]
+        total = dist["total_minutes"] or 0
+        zones = [{
+            "zone": f"z{z['zone']}", "label": f"Z{z['zone']} {names[i]}", "range": bounds[i],
+            "minutes": z["minutes"], "pct": round(z["minutes"] / total * 100) if total else 0,
+        } for i, z in enumerate(dist["zones"])]
         weekly = []
-        for w in range(weeks-1, -1, -1):
-            wk_start = now - timedelta(weeks=w+1)
-            wk_end   = now - timedelta(weeks=w)
-            wk_runs  = [r for r in runs if wk_start <=
-                datetime.strptime(r["start_date_local"][:10], "%Y-%m-%d") < wk_end]
-            wz = {"z1":0,"z2":0,"z3":0,"z4":0,"z5":0,"total":0}
-            for r in wk_runs:
-                avg_hr = r.get("average_heartrate")
-                mt     = r.get("moving_time",0)
-                if not avg_hr: continue
-                p = avg_hr / 190
-                if p < 0.60:   wz["z1"] += mt
-                elif p < 0.70: wz["z2"] += mt
-                elif p < 0.80: wz["z3"] += mt
-                elif p < 0.90: wz["z4"] += mt
-                else:           wz["z5"] += mt
-                wz["total"] += mt
-            tt = wz["total"] or 1
-            weekly.append({
-                "label": wk_start.strftime("%b %d"),
-                "z1": round(wz["z1"]/tt*100), "z2": round(wz["z2"]/tt*100),
-                "z3": round(wz["z3"]/tt*100), "z4": round(wz["z4"]/tt*100),
-                "z5": round(wz["z5"]/tt*100),
-            })
-
+        for w in dist["weekly"]:
+            tt = sum(w["minutes"]) or 1
+            row = {"label": datetime.strptime(w["week_start"], "%Y-%m-%d").strftime("%b %d"),
+                   "total": sum(w["minutes"])}
+            row.update({f"z{i+1}": round(m / tt * 100) for i, m in enumerate(w["minutes"])})
+            weekly.append(row)
         return jsonify({
-            "zones":       result,
-            "weekly":      weekly,
-            "total_runs":  len(recent),
-            "total_hours": round(total_time/3600, 1),
-            "weeks":       weeks,
+            "zones": zones, "weekly": weekly, "weeks": weeks,
+            "total_hours": round(total / 60, 1), "easy_pct": dist["easy_pct"],
+            "by_sport": dist["by_sport"], "max_hr": prof["max_hr"], "hr_source": prof["source"],
         })
     except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
+        return api_error(e)
 
 
 @app.route("/api/race/plan", methods=["GET","POST"])
@@ -1387,6 +1339,15 @@ def api_race_plan():
     })
 
 
+@app.after_request
+def _no_cache_pages(resp):
+    """Pages are always re-fetched (so a restart shows up on the next load);
+    versioned CSS/JS can be cached because their URLs change with each build."""
+    if resp.mimetype == "text/html":
+        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+    return resp
+
+
 @app.route("/api/version")
 def api_version():
     """App version and build info."""
@@ -1394,6 +1355,7 @@ def api_version():
     return jsonify({
         "name":       APP_NAME,
         "version":    APP_VERSION,
+        "build":      _build_stamp(),
         "built_by":   APP_BUILT_BY,
         "year":       APP_YEAR,
         "stack":      APP_STACK,
@@ -1401,24 +1363,11 @@ def api_version():
         "flask":      __import__('flask').__version__,
     })
 
-@app.route("/api/debug/config")
-def api_debug_config():
-    cid = CLIENT_ID()
-    csec = CLIENT_SECRET()
-    return jsonify({
-        "client_id_set":     bool(cid),
-        "client_id_preview": cid[:4] + "..." if cid else "MISSING — .env not loaded",
-        "secret_set":        bool(csec),
-        "secret_preview":    csec[:4] + "..." if csec else "MISSING — .env not loaded",
-        "redirect_uri":      REDIRECT_URI,
-    })
-
-
 @app.route("/api/performance")
 def api_performance():
     if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
     try:
-        cache_key = f"perf_{session.get('access_token', '')[:16]}"
+        cache_key = "perf"
         cached = cache_get(cache_key)
         if cached:
             return jsonify(cached)
@@ -1429,7 +1378,7 @@ def api_performance():
             r["_dt"] = datetime.strptime(r["start_date_local"][:10], "%Y-%m-%d")
         runs.sort(key=lambda r: r["_dt"])
 
-        EST_MAX_HR = 190
+        EST_MAX_HR = _apply_hr_profile()
 
         # ── ATL/CTL (Acute/Chronic Training Load) ──────────────────────────────
         # TRIMP per run
@@ -1440,10 +1389,30 @@ def api_performance():
             ratio = hr / EST_MAX_HR
             return t / 60 * ratio * (0.64 * math.exp(1.92 * ratio))
 
-        # Build daily load dict
+        # Daily load: Garmin's per-activity training load covers every sport
+        # (Burn, Zwift, strength); days before Garmin history fall back to
+        # run TRIMP so the long-term curve still has a baseline.
         daily_load = defaultdict(float)
+        garmin_days = set()
+        try:
+            from garmin.sync import connect
+            gconn = connect(STRIDE_DB)
+            for ds, load in gconn.execute(
+                    "SELECT date, SUM(COALESCE(training_load,0)) FROM garmin_activities GROUP BY date"):
+                d0 = datetime.strptime(ds, "%Y-%m-%d").date()
+                daily_load[d0] += load
+                garmin_days.add(d0)
+            first_garmin = gconn.execute("SELECT MIN(date) FROM garmin_activities").fetchone()[0]
+            gconn.close()
+        except Exception:
+            first_garmin = None
+            log.warning("Garmin load unavailable for fitness curve", exc_info=True)
+        first_garmin = datetime.strptime(first_garmin, "%Y-%m-%d").date() if first_garmin else None
         for r in runs:
-            daily_load[r["_dt"].date()] += trimp(r)
+            d0 = r["_dt"].date()
+            if first_garmin is None or d0 < first_garmin:
+                daily_load[d0] += trimp(r)
+        load_source = "garmin" if first_garmin else "trimp"
 
         # Compute ATL (7d) and CTL (42d) for last 16 weeks
         ctl_days, atl_days = [], []
@@ -1492,13 +1461,12 @@ def api_performance():
             avg_eff  = round(sum(p[2] for p in pts)/len(pts), 3)
             dt_approx = now - timedelta(weeks=block*4+2)
             eff_trend.append({
-                "label": dt_approx.strftime("%b '%y"),
+                "label": dt_approx.strftime("%b %d"),
                 "pace":  avg_pace,
                 "pace_fmt": mps_to_pace(1609.344/avg_pace) if avg_pace>0 else "—",
                 "hr":    avg_hr,
                 "eff":   avg_eff,
             })
-        eff_trend.reverse()
 
         # ── Rolling 6-week pace trend ─────────────────────────────────────────
         weekly_pace = []
@@ -1597,6 +1565,7 @@ def api_performance():
             "current_ctl":     current_ctl,
             "current_atl":     current_atl,
             "current_tsb":     current_tsb,
+            "load_source":     load_source,
             "eff_trend":       eff_trend,
             "weekly_pace":     weekly_pace,
             "pr_prog":         pr_prog,
@@ -1611,143 +1580,129 @@ def api_performance():
                 "total_runs":  len(runs),
             }
         }
-        cache_key = f"perf_{session.get('access_token', '')[:16]}"
+        cache_key = "perf"
         cache_set(cache_key, result)
         return jsonify(result)
     except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
+        return api_error(e)
 
 
-@app.route("/api/ollama/models")
-def api_ollama_models():
-    """Check whether an AI backend is available (Anthropic API key)."""
-    key = os.environ.get("ANTHROPIC_API_KEY", "")
-    if not key:
-        # try reading from .env directly
-        try:
-            here = os.path.dirname(os.path.abspath(__file__))
-            with open(os.path.join(here, ".env")) as f:
-                for line in f:
-                    line = line.strip()
-                    if line.startswith("ANTHROPIC_API_KEY="):
-                        key = line.split("=", 1)[1].strip()
-                        break
-        except Exception:
-            pass
-    if key:
-        return jsonify({"available": True, "models": ["claude-haiku-4-5-20251001"]})
-    return jsonify({"available": False, "models": []})
+@app.route("/api/ai/status")
+@app.route("/api/ollama/models")          # old name, kept for cached pages
+def api_ai_status():
+    """Whether the AI features (brief, digest, insights) have an API key."""
+    from garmin.brief import MODEL
+    available = bool(_read_env("ANTHROPIC_API_KEY"))
+    return jsonify({"available": available, "models": [MODEL] if available else []})
+
+
+def _insights_context():
+    """12 weeks of training across every source, as compact text for the model."""
+    from garmin.sync import connect
+    from garmin import training as gtrain
+    from garmin.profile import fitness_age, hr_profile
+    runs = fetch_runs_only()
+    now = datetime.now()
+    weeks = defaultdict(lambda: {"miles": 0.0, "runs": 0, "paces": [], "hrs": []})
+    for r in runs:
+        dt = datetime.strptime(r["start_date_local"][:10], "%Y-%m-%d")
+        if dt < now - timedelta(weeks=12):
+            continue
+        wk = (dt - timedelta(days=dt.weekday())).strftime("%Y-%m-%d")
+        weeks[wk]["miles"] += m_to_mi(r["distance"])
+        weeks[wk]["runs"] += 1
+        if r.get("average_speed", 0) > 0 and r.get("distance", 0) > 3000:
+            weeks[wk]["paces"].append(1609.344 / r["average_speed"])
+        if r.get("average_heartrate"):
+            weeks[wk]["hrs"].append(r["average_heartrate"])
+    run_lines = []
+    for wk, w in sorted(weeks.items()):
+        pace = sum(w["paces"]) / len(w["paces"]) if w["paces"] else None
+        hr = round(sum(w["hrs"]) / len(w["hrs"])) if w["hrs"] else None
+        run_lines.append(f"  {wk}: {w['runs']} runs, {w['miles']:.1f} mi, pace "
+                         f"{f'{int(pace//60)}:{int(pace%60):02d}/mi' if pace else 'n/a'}, avg HR {hr or 'n/a'}")
+
+    conn = connect(STRIDE_DB)
+    vol = gtrain.weekly_volume(conn, 12)
+    zones = gtrain.zone_distribution(conn, 4)
+    load = gtrain.load_series(conn, 28)
+    prof = hr_profile(conn)
+    fa = fitness_age(conn)
+    rec = conn.execute(
+        "SELECT date, hrv_last_night, sleep_seconds, sleep_score, resting_hr, bb_max FROM recovery_daily "
+        "WHERE date >= ? ORDER BY date", (str((now - timedelta(days=90)).date()),)).fetchall()
+    conn.close()
+
+    def avg(rows, i):
+        v = [r[i] for r in rows if r[i] is not None]
+        return round(sum(v) / len(v), 1) if v else None
+    last30, prior = rec[-30:], rec[:-30]
+    recovery = {name: {"last_30d": avg(last30, i), "prior_60d": avg(prior, i)}
+                for i, name in [(1, "hrv_ms"), (2, "sleep_seconds"), (3, "sleep_score"), (4, "resting_hr"), (5, "body_battery_peak")]}
+    minutes = "\n".join(f"  {w['week_start']}: " + ", ".join(f"{c} {w[c]}" for c in gtrain.CATEGORIES if w[c]) + f" (total {w['total']} min)"
+                        for w in vol["weeks"])
+    return f"""Running by week (Strava, last 12 weeks):
+{chr(10).join(run_lines) or '  no runs'}
+
+Training minutes by sport and week (Garmin; burn = Burn Boot Camp):
+{minutes}
+
+Heart-rate zones, last 4 weeks (minutes in Z1..Z5): {[z['minutes'] for z in zones['zones']]}; share easy (Z1-2): {zones['easy_pct']}%
+By sport (Z1..Z5 minutes): {json.dumps(zones['by_sport'])}
+Max HR used: {prof['max_hr']} ({prof['source']})
+Training load: 7-day {load['acute']}, 4-week weekly average {load['chronic']}, ratio {load['ratio']} ({load['status']})
+Recovery (Garmin), last 30 days vs prior 60: {json.dumps(recovery)}
+Fitness age: {json.dumps(fa) if fa else 'n/a'}"""
 
 
 @app.route("/api/insights")
 def api_insights():
-    """Use local Ollama to analyze the athlete's recent training."""
+    """12-week AI review of training across Strava and Garmin."""
     if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
     try:
-        model = "claude-haiku-4-5-20251001"
-
-        runs = fetch_all_runs()
-        if not runs: return jsonify({"insights":"No run data found."}), 200
-        now = datetime.now()
-        for r in runs:
-            r["_dt"] = datetime.strptime(r["start_date_local"][:10], "%Y-%m-%d")
-        runs.sort(key=lambda r: r["_dt"])
-
-        weeks = defaultdict(lambda: {"miles":0,"runs":0,"time":0,"hr_sum":0,"hr_n":0,"paces":[]})
-        for r in runs:
-            if r["_dt"] < now - timedelta(weeks=12): continue
-            mon = (r["_dt"] - timedelta(days=r["_dt"].weekday())).strftime("%Y-%m-%d")
-            weeks[mon]["miles"] += m_to_mi(r["distance"])
-            weeks[mon]["runs"]  += 1
-            weeks[mon]["time"]  += r.get("moving_time", 0)
-            if r.get("average_heartrate"):
-                weeks[mon]["hr_sum"] += r["average_heartrate"]
-                weeks[mon]["hr_n"]   += 1
-            if r.get("average_speed",0) > 0 and r.get("distance",0) > 3000:
-                weeks[mon]["paces"].append(round(1609.344/r["average_speed"]))
-
-        wk_lines = []
-        for wk, wd in sorted(weeks.items()):
-            avg_hr   = round(wd["hr_sum"]/wd["hr_n"]) if wd["hr_n"] else None
-            avg_pace = round(sum(wd["paces"])/len(wd["paces"])) if wd["paces"] else None
-            pace_str = f"{int(avg_pace//60)}:{int(avg_pace%60):02d}/mi" if avg_pace else "n/a"
-            hr_str   = f"{avg_hr}bpm" if avg_hr else "n/a"
-            wk_lines.append(f"  {wk}: {wd['runs']} runs, {round(wd['miles'],1)} mi, avg pace {pace_str}, avg HR {hr_str}")
-
+        from garmin.brief import _call_claude
+        from garmin.plan import season_context
+        api_key = _read_env("ANTHROPIC_API_KEY")
+        if not api_key:
+            return jsonify({"insights": "**No API key found.**\n\nAdd `ANTHROPIC_API_KEY=sk-ant-...` to `.env`, then restart Stride.", "weeks_analyzed": 0})
+        cached = cache_get("insights")
+        if cached and request.args.get("force") != "1":
+            return jsonify(cached)
         athlete = _json_mod.loads(_get_token("athlete", "{}") or "{}")
-        name = athlete.get("firstname", "the athlete")
+        prompt = f"""You are an experienced endurance coach reviewing {athlete.get('firstname', 'the athlete')}'s last 12 weeks.
+Season context: {season_context()}
 
-        prompt = f"""You are a knowledgeable running coach analyzing {name}'s training data from the last 12 weeks.
+{_insights_context()}
 
-Weekly training summary (most recent last):
-{chr(10).join(wk_lines)}
-
-All-time total: {len(runs)} runs.
-
-Please provide:
-1. A 2-3 sentence overall assessment of recent training trends
-2. 3-4 specific, actionable observations (e.g. about volume, consistency, pace, recovery)
-3. 2-3 concrete recommendations for the next 4 weeks
-4. One thing they are doing really well
-
-Be specific, data-driven, and encouraging. Use actual numbers from the data. Keep total response under 400 words. Format with clear section headers using markdown bold (**Header**)."""
-
-        # Get API key (env or .env file)
-        api_key = os.environ.get("ANTHROPIC_API_KEY", "")
-        if not api_key:
-            try:
-                here = os.path.dirname(os.path.abspath(__file__))
-                with open(os.path.join(here, ".env")) as f:
-                    for line in f:
-                        line = line.strip()
-                        if line.startswith("ANTHROPIC_API_KEY="):
-                            api_key = line.split("=", 1)[1].strip()
-                            break
-            except Exception:
-                pass
-
-        if not api_key:
-            return jsonify({"insights": "**No API key found.**\n\nAdd your Anthropic API key to `.env`:\n\n`ANTHROPIC_API_KEY=sk-ant-...`\n\nGet one free at console.anthropic.com — Claude Haiku costs ~$0.0003 per analysis (less than a penny).", "weeks_analyzed": 0})
-
-        ai_resp = requests.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            json={
-                "model": model or "claude-haiku-4-5-20251001",
-                "max_tokens": 700,
-                "messages": [{"role": "user", "content": prompt}]
-            },
-            timeout=60
-        )
-
-        if ai_resp.status_code == 200:
-            text = ai_resp.json()["content"][0]["text"]
-            return jsonify({"insights": text, "weeks_analyzed": len(weeks), "model": "Claude Haiku"})
-        elif ai_resp.status_code == 401:
-            return jsonify({"insights": "**Invalid API key.** Check that ANTHROPIC_API_KEY in your .env is correct.", "weeks_analyzed": 0})
-        else:
-            return jsonify({"insights": f"API error {ai_resp.status_code}: {ai_resp.text[:300]}", "weeks_analyzed": 0})
-
+Write a review with these bold section headers (markdown **Header**):
+**Where you are** - 2-3 sentences on fitness and consistency across all sports.
+**What the data says** - 3-4 specific observations with numbers (volume, intensity balance, recovery trends, consistency).
+**Next 4 weeks** - 2-3 concrete, specific actions.
+**Doing well** - one thing worth keeping.
+Be direct and specific; under 350 words."""
+        text = _call_claude(prompt, api_key, max_tokens=900)
+        result = {"insights": text, "weeks_analyzed": 12, "model": "Claude"}
+        cache_set("insights", result)
+        return jsonify(result)
     except Exception as e:
-        import traceback
-        return jsonify({"error": str(e), "traceback": traceback.format_exc()}), 500
+        return api_error(e)
 
 # ── Templates ─────────────────────────────────────────────────────────────────
 LOGIN_PAGE = """<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#EFEEEA" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0D0E10" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <title>Stride</title>
-<link rel="icon" type="image/png" href="/static/icons/icon-192.png">
-<link rel="shortcut icon" href="/static/icons/icon-192.png">
-<link rel="apple-touch-icon" href="/static/icons/icon-192.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/icons/icon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Stride">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="/static/css/stride-glass.css">
 <script src="/static/js/stride-glass.js"></script>
 <style>
@@ -1786,14 +1741,20 @@ body.sg{min-height:100vh;min-height:100dvh;display:flex;align-items:center;justi
 DASHBOARD_PAGE = """<!DOCTYPE html>
 <html lang="en"><head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#EFEEEA" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0D0E10" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#F2F2F7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
 <title>Stride — Dashboard</title>
-<link rel="icon" type="image/png" href="/static/icons/icon-192.png">
-<link rel="apple-touch-icon" href="/static/icons/icon-192.png">
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link rel="icon" type="image/png" sizes="32x32" href="/static/icons/icon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="/static/icons/icon-192.png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Stride">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="/static/vendor/leaflet-1.9.4/leaflet.css">
+<script src="/static/vendor/chart-4.4.0.umd.min.js"></script>
+<script src="/static/vendor/leaflet-1.9.4/leaflet.js"></script>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -2098,6 +2059,15 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
 .train-core-label{font-family:var(--mono);font-size:.55rem;text-transform:uppercase;letter-spacing:.1em;color:var(--blue);margin-bottom:2px}
 .train-core-title{font-size:.65rem;color:var(--muted2)}
 .train-rest-label{font-size:.68rem;color:var(--muted);text-align:center;padding:10px 0}
+.train-run-sub{font-size:.6rem;color:var(--muted);margin:-3px 0 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fuel-cell-entry{font-size:.56rem;line-height:1.35;white-space:nowrap}
+.sched-list{display:flex;flex-direction:column;gap:6px;margin-bottom:12px}
+.sched-entry{border-left:3px solid var(--muted);background:var(--bg2);border-radius:6px;padding:6px 10px}
+.sched-entry-top{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.sched-chip{font-size:.6rem;font-weight:600;padding:1px 8px;border-radius:999px}
+.sched-entry-meta{font-size:.62rem;color:var(--muted)}
+.sched-entry-title{font-size:.72rem;font-weight:600;color:var(--text);margin-top:3px;overflow-wrap:anywhere}
+.sched-entry-plan{font-size:.6rem;color:var(--muted);margin-top:1px;overflow-wrap:anywhere}
 .train-cache-bar{display:flex;align-items:center;gap:10px;padding:8px 12px;background:var(--surface);border:1px solid var(--border);border-radius:3px;margin-bottom:12px;font-size:.68rem;color:var(--muted)}
 
 @media(max-width:600px){
@@ -2109,6 +2079,8 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
 @media(max-width:600px){
   .train-cache-bar{flex-wrap:wrap;gap:6px}
   .train-day{min-width:130px}
+  .train-run-name,.train-run-sub{white-space:normal;overflow-wrap:anywhere}
+  .sched-entry{padding:6px 8px}
 }
 .meals-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
 .meals-select{background:var(--surface2);border:1px solid var(--border2);color:var(--text);font-family:var(--mono);font-size:.68rem;padding:4px 8px;border-radius:2px;cursor:pointer}
@@ -2165,6 +2137,9 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
 </style>
 <link rel="stylesheet" href="/static/css/stride-glass.css">
 <link rel="stylesheet" href="/static/css/stride-legacy.css">
+<link rel="stylesheet" href="/static/css/stride-ready.css">
+<link rel="stylesheet" href="/static/css/stride-train.css">
+<link rel="stylesheet" href="/static/css/stride-polish.css">
 <script src="/static/js/stride-glass.js"></script>
 </head><body class="sg">
 
@@ -2214,7 +2189,7 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
   <div class="topbar-r">
     <span class="athl" id="topAthl"></span>
     <button class="logout" onclick="refreshData()" id="refreshBtn">↺ refresh</button>
-    <button onclick="toggleVersionPanel()" title="App info" style="background:none;border:1px solid var(--border2);color:var(--muted);font-family:var(--mono);font-size:.65rem;padding:3px 9px;cursor:pointer;border-radius:2px;transition:color .15s,border-color .15s;line-height:1" onmouseover="this.style.color='var(--orange)';this.style.borderColor='var(--orange)'" onmouseout="this.style.color='var(--muted)';this.style.borderColor='var(--border2)'">v<span id="topbarVersion" style="color:var(--orange)">—</span></button>
+    <button onclick="toggleVersionPanel()" title="App info" style="background:none;border:1px solid var(--border2);color:var(--muted);font-family:var(--mono);font-size:.65rem;padding:3px 9px;cursor:pointer;border-radius:2px;transition:color .15s,border-color .15s;line-height:1" onmouseover="this.style.color='var(--orange)';this.style.borderColor='var(--orange)'" onmouseout="this.style.color='var(--muted)';this.style.borderColor='var(--border2)'">v<span id="topbarVersion" style="color:var(--orange)">__STRIDE_VER__</span></button>
     <a href="/logout" class="logout">sign out</a>
   </div>
 </div>
@@ -2289,6 +2264,40 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
       <div class="sg-inset"><span class="sg-label">Protein</span><span class="sg-value" id="sgTodayProtein">—</span><span class="sg-label">g target</span></div>
       <div class="sg-inset"><span class="sg-label">Fat</span><span class="sg-value" id="sgTodayFat">—</span><span class="sg-label">g target</span></div>
     </div>
+  </section>
+
+  <section class="sg-card sg-ready" id="sgReady" aria-labelledby="sgReadyTitle">
+    <div class="sg-card__head">
+      <h2 class="sg-card__title" id="sgReadyTitle">Readiness</h2>
+      <div class="sg-ready__actions">
+        <span class="sg-pill sg-ready__call" id="sgReadyCall">Loading</span>
+        <button type="button" class="sg-icon-btn sg-ready__sync" id="sgReadySync" aria-label="Sync Garmin now" title="Sync Garmin now">↻</button>
+      </div>
+    </div>
+    <div class="sg-ready__top">
+      <div class="sg-ready__score">
+        <div class="sg-ready__figure"><span class="sg-ready__num sg-num" id="sgReadyScore">—</span><span class="sg-label">/ 100</span></div>
+        <div class="sg-meter sg-ready__meter" id="sgReadyMeter" role="meter" aria-label="Readiness score" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+        <ul class="sg-ready__reasons" id="sgReadyReasons"></ul>
+      </div>
+      <div class="sg-inset sg-ready__brief is-pending" id="sgBrief" aria-live="polite">
+        <span class="sg-label" id="sgBriefSource">Coach brief</span>
+        <p class="sg-ready__headline" id="sgBriefHead">&nbsp;</p>
+        <p class="sg-ready__body" id="sgBriefBody"></p>
+      </div>
+    </div>
+    <div class="sg-ready__tiles" id="sgReadyTiles"></div>
+    <div class="sg-ready__empty" id="sgReadyEmpty"></div>
+    <p class="sg-label sg-ready__foot" id="sgReadyFoot"></p>
+  </section>
+
+  <section class="sg-card sg-week" id="sgWeek" aria-labelledby="sgWeekTitle">
+    <div class="sg-card__head">
+      <h2 class="sg-card__title" id="sgWeekTitle">This week</h2>
+      <a class="sg-linkbtn" href="#" data-sg-go="train">Open plan →</a>
+    </div>
+    <div class="sg-wkdays" id="sgWeekDays"></div>
+    <div class="sg-strip sg-wk__tiles" id="sgWeekTiles"></div>
   </section>
 
   <div class="row c5">
@@ -2382,7 +2391,7 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
     <!-- CTL/ATL curve -->
     <div class="row c2">
       <div class="panel cs2">
-        <div class="ph"><span class="pt">Fitness / Fatigue / Form</span><span class="ptag">16 weeks · CTL=blue ATL=orange TSB=green</span></div>
+        <div class="ph"><span class="pt">Fitness / Fatigue / Form</span><span class="ptag" id="fitTag">16 weeks</span></div>
         <div class="pb"><div class="cw h180"><canvas id="fitChart"></canvas></div></div>
       </div>
     </div>
@@ -2421,8 +2430,7 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
     <!-- Activity heatmap -->
     <div class="panel" style="margin-bottom:6px">
       <div class="ph"><span class="pt">Activity Heatmap</span><span class="ptag">last 52 weeks · darker = more miles</span></div>
-      <div class="hm-month-labels" id="hmMonthLabels"></div>
-      <div class="heatmap-wrap"><div class="heatmap-grid" id="heatmapGrid"></div></div>
+      <div class="heatmap-wrap"><div class="hm-months" id="hmMonthLabels"></div><div class="heatmap-grid" id="heatmapGrid"></div></div>
       <div style="display:flex;align-items:center;gap:6px;padding:6px 10px;font-size:.62rem;color:var(--muted)">
         Less <div class="hm-cell hm-0" style="display:inline-block"></div>
         <div class="hm-cell hm-1" style="display:inline-block"></div>
@@ -2452,6 +2460,58 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
 <!-- ══════════════════════════ GUIDE TAB ══════════════════════════ -->
 <div class="tab-page" id="tab-info">
 <div style="max-width:900px;margin:0 auto;padding:4px 0 40px">
+
+  <div class="info-section-head">Readiness &amp; Recovery</div>
+  <div class="info-grid">
+    <div class="info-card">
+      <div class="info-card-title">Readiness score</div>
+      <div class="info-card-sub">Overview · 0–100 · from Garmin each morning</div>
+      <p>Blends last night's HRV against your personal baseline (35%), sleep (25%), resting heart rate against your 30-day average (20%) and Body Battery peak (20%). Missing inputs are skipped and the rest re-weighted.</p>
+      <p><b>Go</b> 70+ · <b>Go easy</b> 50–69 · <b>Rest</b> under 50. If your last 7 days of load are ramping well above your 4-week average, a "Go" is capped at "Go easy".</p>
+    </div>
+    <div class="info-card">
+      <div class="info-card-title">HRV &amp; your baseline</div>
+      <div class="info-card-sub">Recovery tab · overnight heart-rate variability</div>
+      <p>The variation between heartbeats while you sleep. Higher than your normal means your nervous system is recovered; a drop below your baseline band usually means accumulated stress: hard training, short sleep, illness or alcohol.</p>
+      <p>Watch the 7-night average, not single nights. A sustained slide is the cue for a lighter week.</p>
+    </div>
+    <div class="info-card">
+      <div class="info-card-title">Resting HR, sleep &amp; Body Battery</div>
+      <div class="info-card-sub">Recovery tab</div>
+      <p>Resting HR creeping up 2+ bpm over a couple of weeks is an early fatigue signal; drifting down tracks improving fitness. Under 7 hours of sleep slows recovery. Body Battery shows each day's low and high: consistently low peaks mean you start days drained.</p>
+    </div>
+    <div class="info-card">
+      <div class="info-card-title">Fitness age</div>
+      <div class="info-card-sub">Garmin · based on VO2 max, resting HR, activity</div>
+      <p>Garmin's estimate of the age your fitness matches. "Achievable" is where it says consistent training could take you.</p>
+    </div>
+    <div class="info-card">
+      <div class="info-card-title">Coach brief &amp; weekly check-in</div>
+      <div class="info-card-sub">Overview · Train · written by Claude</div>
+      <p>The morning brief reads readiness, recent recovery and today's plan, then recommends one thing to do. The weekly check-in reviews plan adherence, load and recovery trends and gives one focus. Both are cached and only regenerated when your data changes; without an API key you get the rules-based version.</p>
+    </div>
+  </div>
+
+  <div class="info-section-head">Training Balance</div>
+  <div class="info-grid">
+    <div class="info-card">
+      <div class="info-card-title">Training load</div>
+      <div class="info-card-sub">Train · Garmin load, every sport</div>
+      <p>Garmin scores each activity by its effect on your body (EPOC), so Burn, Zwift and strength count alongside runs. Stride compares your last 7 days against your 4-week weekly average.</p>
+      <div class="info-formula">ratio = 7-day load ÷ (28-day load ÷ 4) · steady 0.8–1.3</div>
+    </div>
+    <div class="info-card">
+      <div class="info-card-title">Intensity balance</div>
+      <div class="info-card-sub">Stats › Analytics · time in heart-rate zones</div>
+      <p>Uses your watch's own time-in-zone for every activity. Endurance coaching aims for roughly 80% of training time easy (zones 1–2). Easy runs that drift into zone 3 are the most common mistake: they add fatigue without much extra fitness.</p>
+      <p>Zones come from your Garmin heart-rate settings (Recovery tab shows them in bpm).</p>
+    </div>
+    <div class="info-card">
+      <div class="info-card-title">Winter plan statuses</div>
+      <div class="info-card-sub">Train · edit with ✎</div>
+      <p>✓ <b>done</b> · ⇄ <b>swapped</b> (did a ride instead of a run, or Peloton instead of Burn, same day) · ✕ <b>missed</b> · – <b>skipped</b> (optional) · ○ upcoming. Key sessions are the ones to protect when the week gets busy. Fuel uses the same plan to set carbs for upcoming days.</p>
+    </div>
+  </div>
 
   <div class="info-section-head">Training Load Metrics</div>
   <div class="info-grid">
@@ -2483,7 +2543,7 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
       <div class="info-card-title">TRIMP Score</div>
       <div class="info-card-sub">Training Impulse · per run</div>
       <p>A single number representing the training load of one run. Accounts for both duration and intensity via heart rate. A 30-minute easy run might score 20; a hard 10-mile tempo might score 80+.</p>
-      <p>Used to calculate ATL and CTL. If you ran without HR data, distance is used as a proxy.</p>
+      <p>Fallback load estimate for runs without a matching Garmin activity (and for the fitness curve before your Garmin history starts). Uses your real max HR from Garmin, not a fixed 190.</p>
       <div class="info-formula">TRIMP = time × HR_ratio × e^(1.92 × HR_ratio)</div>
     </div>
     <div class="info-card">
@@ -2620,9 +2680,10 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
           <div id="fuelStrip" class="fuel-strip"></div>
         </div>
         <div style="display:flex;align-items:center;gap:10px;padding:6px 10px;font-size:.62rem;color:var(--muted)">
-          <span style="display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:50%;background:var(--red);display:inline-block"></span>Rest/Low</span>
-          <span style="display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:50%;background:var(--yellow);display:inline-block"></span>Easy/Mod</span>
-          <span style="display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:50%;background:var(--green);display:inline-block"></span>Hard/Long</span>
+          <span class="sg-legend-dot" style="--c:var(--day-rest)">Rest</span>
+          <span class="sg-legend-dot" style="--c:var(--day-easy)">Easy</span>
+          <span class="sg-legend-dot" style="--c:var(--day-quality)">Moderate / hard</span>
+          <span class="sg-legend-dot" style="--c:var(--day-long)">Long</span>
           <span style="margin-left:auto;color:var(--muted)">◆ Runna &nbsp; ● Strava</span>
         </div>
       </div>
@@ -2641,38 +2702,90 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
 <!-- ══════════════════════════ TRAIN TAB ══════════════════════════ -->
 <div class="tab-page" id="tab-train">
 
-  <div class="perf-loading" id="trainLoading">
-    <div class="spin"></div>
-    <div class="lmsg">building your training week...</div>
-  </div>
-
-  <div id="trainContent" style="display:none">
-
-    <!-- Cache status bar -->
-    <div class="train-cache-bar">
-      <span id="trainCacheStatus">Loading class library...</span>
-      <button class="insight-btn" onclick="refreshPelotonCache()" id="trainRefreshBtn">↺ Refresh library</button>
-      <span style="margin-left:auto" id="trainGCStatus"></span>
-    </div>
-
-    <!-- 7-day week grid -->
-    <div class="panel" style="margin-bottom:12px">
-      <div class="ph">
-        <span class="pt">This Week</span>
-        <span class="ptag">Runna runs · Peloton cross-training · Core daily</span>
+  <section class="sg-train" id="sgTrain" aria-label="Winter training">
+    <div class="sg-card sg-plan" id="sgPlan">
+      <div class="sg-card__head">
+        <div class="sg-plan__meta">
+          <h2 class="sg-card__title" id="sgPlanName">Winter block</h2>
+          <span class="sg-label" id="sgPlanRange"></span>
+        </div>
+        <div class="sg-train__head-right">
+          <span class="sg-pill sg-pill--status" id="sgPlanScore">Loading</span>
+          <button type="button" class="sg-icon-btn" id="sgPlanRefresh" aria-label="Refresh plan" title="Re-pull Runna and rebuild the week" style="width:36px;height:36px;font-size:16px">↻</button>
+          <button type="button" class="sg-icon-btn" id="sgPlanEdit" aria-label="Edit plan" title="Edit plan" style="width:36px;height:36px;font-size:15px">✎</button>
+        </div>
       </div>
-      <div style="padding:10px 10px 6px;overflow-x:auto;-webkit-overflow-scrolling:touch">
-        <div id="trainWeekGrid" class="train-week" style="min-width:max-content"></div>
-      </div>
-      <div style="display:flex;gap:12px;padding:6px 12px 10px;font-size:.62rem;color:var(--muted);flex-wrap:wrap">
-        <span style="display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:50%;background:var(--orange);display:inline-block"></span>Strava</span>
-        <span style="display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:50%;background:var(--blue);display:inline-block"></span>Runna planned</span>
-        <span style="display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:50%;background:var(--purple);display:inline-block"></span>Peloton recommended</span>
-        <span style="display:flex;align-items:center;gap:4px"><span style="width:8px;height:8px;border-radius:2px;background:rgba(87,148,242,.4);display:inline-block"></span>Core add-on</span>
+      <p class="sg-label" id="sgPlanGoal" style="margin:-6px 0 0"></p>
+      <p class="sg-label" style="margin:0">Tap today or a later day to move or skip sessions.</p>
+      <div id="sgDropped" class="sg-dropped" hidden></div>
+      <div class="sg-plan__week" id="sgPlanWeek"></div>
+      <div class="sg-inset sg-digest is-pending" id="sgDigest" aria-live="polite">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px">
+          <span class="sg-label" id="sgDigestSource">This week</span>
+          <button type="button" class="sg-linkbtn" id="sgDigestRefresh">Refresh</button>
+        </div>
+        <p id="sgDigestText">&nbsp;</p>
       </div>
     </div>
 
-  </div>
+    <div class="sg-train__charts">
+      <div class="sg-card">
+        <div class="sg-card__head">
+          <h2 class="sg-card__title">Training load</h2>
+          <span class="sg-pill sg-pill--status" id="sgLoadPill">—</span>
+        </div>
+        <div class="sg-viz__figure">
+          <div><span class="sg-viz__big" id="sgLoadAcute">—</span> <span class="sg-label">last 7 days</span></div>
+          <div><span class="sg-value sg-num" id="sgLoadChronic">—</span> <span class="sg-label">4-week weekly avg</span></div>
+        </div>
+        <ul class="sg-viz__legend">
+          <li><span class="sg-key sg-key--line" id="sgLoadKeyA"></span>7-day load</li>
+          <li><span class="sg-key sg-key--dash" id="sgLoadKeyC"></span>4-week average</li>
+        </ul>
+        <div class="sg-viz__canvas"><canvas id="sgLoadChart" role="img" aria-label="Training load: 7-day total versus 4-week weekly average, last 12 weeks"></canvas></div>
+        <p class="sg-viz__note" id="sgLoadNote"></p>
+      </div>
+
+      <div class="sg-card">
+        <div class="sg-card__head">
+          <h2 class="sg-card__title">Weekly minutes</h2>
+          <span class="sg-label">This week <b class="sg-num" id="sgVolTotal" style="color:var(--text)">—</b></span>
+        </div>
+        <ul class="sg-viz__legend" id="sgVolLegend"></ul>
+        <div class="sg-viz__canvas"><canvas id="sgVolChart" role="img" aria-label="Training minutes per week by sport, last 12 weeks. Table available below."></canvas></div>
+        <div style="display:flex;justify-content:space-between;gap:12px">
+          <p class="sg-viz__note">Walking isn't counted.</p>
+          <button type="button" class="sg-linkbtn" id="sgVolTableBtn" aria-expanded="false" aria-controls="sgVolTableWrap">Show table</button>
+        </div>
+        <div id="sgVolTableWrap" hidden><table class="sg-viz__table" id="sgVolTable"></table></div>
+      </div>
+    </div>
+
+    <dialog class="sg-sheet sg-glass" id="sgPlanSheet" aria-label="Edit winter plan">
+      <h2 class="sg-card__title" style="margin-bottom:8px">Edit plan</h2>
+      <label class="sg-label" for="sgPlanEditGoal">Goal</label>
+      <input type="text" id="sgPlanEditGoal" style="width:100%;margin:6px 0 10px">
+      <div id="sgPlanEditor"></div>
+      <p class="sg-editor__err" id="sgPlanErr" role="alert"></p>
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <button type="button" class="sg-btn sg-btn--quiet" data-sg-close style="flex:1" onclick="this.closest('dialog').close()">Cancel</button>
+        <button type="button" class="sg-btn" id="sgPlanSave" style="flex:1">Save</button>
+      </div>
+    </dialog>
+
+    <dialog class="sg-sheet sg-glass" id="sgDaySheet" aria-labelledby="sgDayTitle">
+      <h2 class="sg-card__title" id="sgDayTitle" style="margin-bottom:4px">Change day</h2>
+      <p class="sg-label" style="margin:0 0 10px">Changes this date only. The weekly template stays the same.</p>
+      <div class="sg-editor__day" id="sgDayEditor"></div>
+      <p class="sg-editor__err" id="sgDayErr" role="alert"></p>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">
+        <button type="button" class="sg-btn sg-btn--quiet" id="sgDayReset" style="flex:1">Reset to plan</button>
+        <button type="button" class="sg-btn sg-btn--quiet" style="flex:1" onclick="this.closest('dialog').close()">Cancel</button>
+        <button type="button" class="sg-btn" id="sgDaySave" style="flex:1">Save</button>
+      </div>
+    </dialog>
+  </section>
+
 </div><!-- /train tab -->
 <!-- ══════════════════════════ MEALS TAB ══════════════════════════ -->
 <div class="tab-page" id="tab-meals">
@@ -2718,6 +2831,52 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
 
   </div>
 </div><!-- /meals tab -->
+<!-- ══════════════════════════ RECOVERY TAB ══════════════════════════ -->
+<div class="tab-page" id="tab-recovery">
+  <section class="sg-rec" id="sgRec" aria-label="Recovery">
+    <div class="sg-rec__bar">
+      <div class="sg-seg" id="sgRecRange" role="group" aria-label="Range">
+        <button type="button" data-days="30" aria-pressed="false">30 days</button>
+        <button type="button" data-days="90" aria-pressed="true">90 days</button>
+      </div>
+    </div>
+    <div class="sg-rec__tiles" id="sgRecTiles"></div>
+    <div class="sg-card sg-rec__notes">
+      <h2 class="sg-card__title">What's changed</h2>
+      <ul class="sg-notes" id="sgRecNotes"></ul>
+    </div>
+    <div class="sg-rec__grid">
+      <div class="sg-card">
+        <div class="sg-card__head"><h2 class="sg-card__title">Heart-rate variability</h2><span class="sg-label">ms · higher = more recovered</span></div>
+        <ul class="sg-viz__legend">
+          <li><span class="sg-key sg-key--line" style="border-color:var(--viz-run)"></span>7-night average</li>
+          <li><span class="sg-key sg-key--rect" style="background:var(--viz-context);width:6px;height:6px;border-radius:9px"></span>Nightly</li>
+          <li><span class="sg-key sg-key--rect" style="background:rgba(52,199,89,.25)"></span>Your baseline</li>
+        </ul>
+        <div class="sg-viz__canvas"><canvas id="sgRecHrv" role="img" aria-label="Nightly HRV with 7-night average and personal baseline band"></canvas></div>
+      </div>
+      <div class="sg-card">
+        <div class="sg-card__head"><h2 class="sg-card__title">Sleep</h2><span class="sg-label">7-night averages</span></div>
+        <ul class="sg-viz__legend" id="sgRecSleepLegend"></ul>
+        <div class="sg-viz__canvas"><canvas id="sgRecSleep" role="img" aria-label="Sleep per night by stage: deep, light, REM"></canvas></div>
+      </div>
+      <div class="sg-card">
+        <div class="sg-card__head"><h2 class="sg-card__title">Resting heart rate</h2><span class="sg-label">bpm · lower = fitter / fresher</span></div>
+        <div class="sg-viz__canvas"><canvas id="sgRecRhr" role="img" aria-label="Daily resting heart rate with 7-day average"></canvas></div>
+      </div>
+      <div class="sg-card">
+        <div class="sg-card__head"><h2 class="sg-card__title">Body Battery</h2><span class="sg-label">daily low → high</span></div>
+        <div class="sg-viz__canvas"><canvas id="sgRecBb" role="img" aria-label="Daily Body Battery range from lowest to highest"></canvas></div>
+      </div>
+    </div>
+    <div class="sg-card">
+      <div class="sg-card__head"><h2 class="sg-card__title">Your heart-rate zones</h2></div>
+      <ul class="sg-dz__legend sg-dz__legend--wide" id="sgRecZones"></ul>
+      <p class="sg-viz__note" id="sgRecZoneSrc"></p>
+    </div>
+  </section>
+</div>
+
 <!-- ══════════════════════════ ANALYTICS TAB ══════════════════════════ -->
 <div class="tab-page" id="tab-analytics">
 
@@ -2728,21 +2887,12 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
 
   <div id="analyticsContent" style="display:none">
 
-    <!-- Weekly Summary -->
-    <div class="panel" style="margin-bottom:10px">
-      <div class="ph"><span class="pt">Weekly Digest</span><span id="summaryWeekLabel" class="ptag"></span></div>
-      <div style="padding:10px 12px">
-        <div class="summary-grid" id="summaryStats"></div>
-        <div id="summaryNote" style="font-size:.7rem;color:var(--muted2);line-height:1.7;padding:8px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:2px;display:none"></div>
-      </div>
-    </div>
-
     <div class="analytics-grid">
 
       <!-- HR Zone Distribution -->
       <div class="panel">
         <div class="ph">
-          <span class="pt">HR Zone Distribution</span>
+          <span class="pt">Intensity balance</span>
           <select id="zoneWeeksSelect" class="meals-select" onchange="loadZones()" style="font-size:.6rem;padding:2px 6px">
             <option value="4">Last 4 weeks</option>
             <option value="8">Last 8 weeks</option>
@@ -2827,6 +2977,10 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
 
 <script src="/static/dashboard.js"></script>
 <script src="/static/js/stride-shell.js"></script>
+<script src="/static/js/stride-ready.js"></script>
+<script src="/static/js/stride-train.js"></script>
+<script src="/static/js/stride-athlete.js"></script>
+<script src="/static/js/stride-appinfo.js"></script>
 
 <!-- Version panel -->
 <div id="versionPanel" style="display:none;position:fixed;top:calc(var(--topbar-h) + 6px);right:12px;z-index:500;width:280px;background:var(--surface);border:1px solid var(--border2);border-radius:var(--radius);box-shadow:0 8px 32px rgba(0,0,0,.4);animation:fadeIn .15s ease">
@@ -2855,7 +3009,9 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
   </select>
   <div class="sg-sheet__actions">
     <button class="sg-btn sg-btn--quiet" type="button" data-sg-close onclick="refreshData()">Refresh data</button>
-    <button class="sg-btn sg-btn--quiet" type="button" data-sg-close onclick="toggleVersionPanel()">App info · v<span id="sgVersion">—</span></button>
+    <a class="sg-btn sg-btn--quiet" href="/display">iPad display</a>
+    <button class="sg-btn sg-btn--quiet" type="button" id="sgAppInfoBtn" data-build="__STRIDE_BUILD__" aria-expanded="false" aria-controls="sgAppInfo">App info · v<span id="sgVersion">__STRIDE_VER__</span> <span class="sg-sub" style="font-weight:500">· build __STRIDE_BUILD__</span></button>
+    <dl class="sg-appinfo" id="sgAppInfo" hidden></dl>
     <a class="sg-btn sg-btn--quiet" href="/logout">Sign out</a>
   </div>
   <button class="sg-btn" type="button" data-sg-close style="width:100%">Done</button>
@@ -2863,7 +3019,77 @@ body::before{content:'';position:fixed;top:-10%;left:50%;transform:translateX(-5
 </body></html>"""
 
 
+# ── Garmin recovery, readiness, daily brief ──────────────────────────────────
+from garmin import routes as garmin_routes
+from garmin.routes import garmin_bp, start_background_sync
+app.register_blueprint(garmin_bp)
+
+
+def _runna_week(monday):
+    """Runna's planned runs for the plan week (cached; empty if not connected)."""
+    events, status = _runna_events_cached(datetime.now())
+    out = {}
+    for ev in events:
+        d = datetime.strptime(ev["date"], "%Y-%m-%d").date()
+        if not (monday <= d < monday + timedelta(days=7)) or ev["day_type"] == "rest":
+            continue
+        minutes = round(ev["miles"] * 10.5) if ev.get("miles") else 45
+        out.setdefault(ev["date"], []).append({
+            "sport": "run", "title": ev["title"], "minutes": minutes, "source": "runna",
+            "key": ev["day_type"] in ("hard", "long"),
+        })
+    return out
+
+
+garmin_routes.EXTRA_PLANNED = _runna_week
+garmin_routes.ON_REFRESH = lambda: _cache.pop("runna", None)
+
+
+# ── iPad display (glanceable view for a tablet on a stand) ────────────────────
+def _display_payload():
+    import display
+    plan_days = []
+    if _get_token("access_token"):
+        try:
+            plan_days, _, _ = build_plan_days(with_peloton=False)
+        except Exception:
+            log.warning("display: fuel plan unavailable", exc_info=True)
+    today = datetime.now().date()
+    try:
+        extra = _runna_week(today - timedelta(days=today.weekday()))
+    except Exception:
+        extra = {}
+    return display.display_data(STRIDE_DB, plan_days=plan_days, extra_planned=extra)
+
+
+@app.route("/api/display")
+def api_display():
+    try:
+        return jsonify(_display_payload())
+    except Exception as e:
+        return api_error(e)
+
+
+@app.route("/display")
+def display_page():
+    import display
+    return _bust(display.DISPLAY_PAGE)
+
+
+@app.route("/display/lite")
+def display_lite():
+    """Plain HTML for very old iPads (iOS 5-10): no JavaScript, refreshes itself."""
+    import display
+    try:
+        return display.render_lite(_display_payload())
+    except Exception:
+        log.exception("display/lite failed")
+        return ("<html><head><meta http-equiv='refresh' content='60'></head><body style='font-family:Helvetica'>"
+                "<p>Stride is starting up. This page will retry in a minute.</p></body></html>"), 503
+
+
 if __name__ == "__main__":
+    start_background_sync()
     if not CLIENT_ID() or not CLIENT_SECRET():
         print("\n⚠️  Set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET in .env\n")
     app.run(debug=False, host="0.0.0.0", port=5000)

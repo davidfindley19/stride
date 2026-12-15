@@ -14,6 +14,8 @@ Workout categories:
   stretch  — mobility and recovery
   runners  — strength specifically for runners (full body, run-aware)
 """
+from __future__ import annotations
+
 
 import json
 import os
@@ -310,6 +312,7 @@ def recommend_workout(
     next_run_type: str,       # day type of next upcoming run
     days_since_run: int,      # how many days since last run
     days_until_run: int,      # how many days until next run
+    seed: int | None = None,  # date ordinal of the target day (stable picks)
 ) -> dict:
     """
     Recommend a Peloton workout category and specific class for a rest/non-run day.
@@ -324,66 +327,58 @@ def recommend_workout(
     - Core is always stackable as an add-on
     """
 
+    from datetime import date as _date, timedelta as _td
+    seed = (_date.today() + _td(days=day_offset)).toordinal() if seed is None else seed
+    _pk = _pick
+    _pick_ = lambda cat, reason: _pk(cat, reason, seed)  # noqa: E731
+
     # Day after long run — body needs mobility, not more stress
     if prev_run_type == "long" and days_since_run <= 1:
-        return _pick("stretch", reason="Day after long run — mobility and recovery only")
+        return _pick_("stretch", reason="Day after long run — mobility and recovery only")
 
     # Day after hard run — upper body ok, no leg tax
     if prev_run_type in ("hard",) and days_since_run <= 1:
-        return _pick("pull", reason="Day after hard run — upper body pull, legs are recovering")
+        return _pick_("pull", reason="Day after hard run — upper body pull, legs are recovering")
 
     # Day before long run — core only, protect legs
     if next_run_type == "long" and days_until_run <= 1:
-        return _pick("core", reason="Day before long run — core only, legs need to be fresh")
+        return _pick_("core", reason="Day before long run — core only, legs need to be fresh")
 
     # Day before hard run — light core or stretch only
     if next_run_type in ("hard",) and days_until_run <= 1:
-        return _pick("core", reason="Day before hard session — light core, protect legs")
+        return _pick_("core", reason="Day before hard session — light core, protect legs")
 
     # Two days before long/hard — push is fine
     if next_run_type in ("long", "hard") and days_until_run == 2:
-        return _pick("push", reason="2 days before hard/long — push day, upper body only")
+        return _pick_("push", reason="2 days before hard/long — push day, upper body only")
 
     # Day after easy run with plenty of buffer — runners or legs
     if prev_run_type in ("easy", "moderate") and days_since_run == 1 and days_until_run >= 2:
-        return _pick("runners", reason="Good recovery window — Strength for Runners program")
+        return _pick_("runners", reason="Good recovery window — Strength for Runners program")
 
     # Rest day with 2+ days buffer on both sides — full flexibility
     if days_since_run >= 2 and days_until_run >= 2:
-        return _pick("legs", reason="Midweek buffer — safe to do legs + core")
+        return _pick_("legs", reason="Midweek buffer — safe to do legs + core")
 
     # Default — pull is always safe (no leg involvement)
-    return _pick("pull", reason="Default — upper body pull, universally safe")
+    return _pick_("pull", reason="Default — upper body pull, universally safe")
 
 
-def _pick(category: str, reason: str) -> dict:
-    """Pick a class from the library matching the category. Rotate through options."""
-    options = [c for c in CLASS_LIBRARY if c["category"] == category]
-    if not options:
-        options = [c for c in CLASS_LIBRARY if c["category"] == "core"]
-
-    # Simple rotation: use cache to track last used index per category
-    cache = _load_cache()
-    rotation = cache.get("rotation", {})
-    idx = rotation.get(category, 0) % len(options)
-    chosen = options[idx]
-
-    # Advance rotation for next call
-    rotation[category] = (idx + 1) % len(options)
-    cache["rotation"] = rotation
-    _save_cache(cache)
-
-    # Always add a core add-on if the main class isn't already core
+def _pick(category: str, reason: str, seed: int | None = None) -> dict:
+    """Pick a class for a category. Deterministic per day (seed = date ordinal),
+    so the same day always shows the same class and nothing is written to disk.
+    (It used to advance a rotation in peloton_cache.json on every call, so the
+    suggestions changed on every page load.)"""
+    from datetime import date as _date
+    seed = _date.today().toordinal() if seed is None else seed
+    options = [c for c in CLASS_LIBRARY if c["category"] == category] or \
+              [c for c in CLASS_LIBRARY if c["category"] == "core"]
+    chosen = options[seed % len(options)]
     core_addon = None
     if category not in ("core", "stretch"):
         core_options = [c for c in CLASS_LIBRARY if c["category"] == "core" and c["duration_min"] <= 10]
         if core_options:
-            core_idx = rotation.get("core_addon", 0) % len(core_options)
-            core_addon = core_options[core_idx]
-            rotation["core_addon"] = (core_idx + 1) % len(core_options)
-            cache["rotation"] = rotation
-            _save_cache(cache)
-
+            core_addon = core_options[seed % len(core_options)]
     return {
         "category":   category,
         "reason":     reason,

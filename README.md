@@ -1,148 +1,159 @@
-# Stride — Strava Running & Fuel Dashboard
+# Stride — Training, Recovery & Fuel Dashboard
 
-A local dashboard for your Strava running data, your training plan, and your nutrition.
-Runs on your own machine — no subscription, and your Strava data stays local.
+A self-hosted dashboard that pulls together Garmin (recovery, every workout, heart-rate zones),
+Strava (runs, routes, splits), your Runna plan and your nutrition targets, then tells you what to
+do today. Runs on your own machine; your data stays local.
 
-The interface follows iOS 27 design: SF system font, system colors, capsule controls, a floating
-glass tab bar, and automatic light/dark mode.
-
-<!-- Screenshots coming soon.
-![Overview](docs/overview.png)
-![Train](docs/train.png)
-![Fuel](docs/fuel.png)
-![Stats](docs/stats.png)
--->
+The interface follows the iOS design language: SF system font, system colors, capsule controls,
+a floating glass tab bar, automatic light/dark mode. It can be added to a phone's home screen.
 
 ---
 
 ## What it shows
 
-Four tabs (bottom bar on phones, top bar on desktop):
-
 - **Overview**
-  - Today card: your workout and fuel targets, with the day type (rest, easy, quality, long) setting the accent color
-  - Miles and runs this week, month, year and all time; run streaks
-  - Weekly and monthly mileage charts
-  - Recent runs with pace, time and elevation; tap a run for its map, pace, heart rate and elevation charts
+  - **Today:** what your plan says for today (or that it's done), with fuel targets
+  - **Readiness:** a 0–100 score from HRV, sleep, resting HR and Body Battery, a go / go easy / rest
+    call, and a short coach brief written by Claude from your data
+  - **This week:** every sport day by day, training time vs last week, plan progress, load, intensity
+  - Run mileage, streaks, best paces, pace trend and recent runs. Tap a run for its map, splits,
+    Garmin training effect and time in heart-rate zones.
 - **Train**
-  - This week's plan: Runna runs (via Google Calendar) plus Peloton cross-training and core recommendations on non-run days
+  - **Winter block:** your weekly plan (Burn, Zwift, runs, Peloton strength) against what you actually
+    did; swaps count, Runna runs slot in, strength days suggest a specific Peloton class. Edit with ✎.
+  - Weekly AI check-in, training load (7-day vs 4-week), weekly minutes by sport
 - **Fuel**
-  - **Fuel plan:** 21-day view of daily calorie and macro targets by day type; weight logging
+  - **Fuel plan:** 21-day calorie and macro targets, set from completed workouts, Runna and the winter plan
   - **Meals:** periodized and 30-day meal plan templates
 - **Stats**
-  - **Performance:** fitness / fatigue / form (CTL, ATL, TSB), rolling pace, aerobic efficiency, PR progression, long-run progression, heart-rate zones
-  - **Analytics:** activity heatmap, distance distribution, shoe mileage, race planning, and optional AI insights
+  - **Performance:** fitness / fatigue / form on Garmin load, rolling pace, aerobic efficiency,
+    pace progression, long runs, activity heatmap, 12-week AI review
+  - **Recovery:** HRV vs your baseline, sleep stages, resting HR, Body Battery, Fitness Age,
+    your heart-rate zones, and plain-language notes on what's changed
+  - **Analytics:** intensity balance (time in zones, by sport), weight, race planner, shoe mileage
 
-Settings (the sliders button) has a glass-effect slider, appearance (system / light / dark),
-refresh data, and sign out. The **?** button opens the in-app guide to the metrics.
+The **?** button opens the in-app guide to every metric.
+
+### iPad display
+
+`/display` (also in Settings → iPad display) is a one-screen, large-type view for a tablet on a
+stand: today's session and fuel, readiness and the coach brief, this week, last night's recovery,
+load, intensity and tomorrow. It refreshes every 5 minutes, starts fresh at midnight, turns dark
+and dims from 9 PM to 6 AM, and tapping a card opens that part of the full app. Landscape fits on
+one screen from 1024×768 up.
+
+- Works on iOS 10.3 and later (iPad 4, iPad Air, iPad mini 2 and newer).
+- Older iPads (1st–3rd gen, iOS 5–9) are sent to `/display/lite`: the same information as plain
+  HTML with no JavaScript, refreshing itself every 5 minutes.
+- Set the iPad's Auto-Lock to Never, then Share → Add to Home Screen from `/display` for a
+  full-screen app.
 
 ---
 
-## Setup (one-time, ~5 minutes)
+## Setup
 
-### Step 1 — Create a Strava API app
+### 1. Python
 
-1. Go to https://www.strava.com/settings/api (you must be logged in)
-2. Fill in the form:
-   - Application Name: Stride Dashboard (or anything you like)
-   - Category: Data Importer
-   - Website: http://localhost:5000
-   - Authorization Callback Domain: localhost
-3. Click Create
-4. Copy your Client ID and Client Secret
+Use a current Python (3.10+ recommended). Apple's bundled `/usr/bin/python3` (3.9 with LibreSSL)
+cannot connect to Garmin's API. With Homebrew:
 
-### Step 2 — Add your credentials
+    brew install python@3.12
+    cd /path/to/strava-dashboard
+    "$(brew --prefix)/bin/python3.12" -m venv .venv
+    .venv/bin/pip install -r requirements.txt
 
-Create a `.env` file in this folder and fill in:
+`start.sh` uses `.venv` automatically when it exists.
 
-    STRAVA_CLIENT_ID=123456
-    STRAVA_CLIENT_SECRET=abc123...
+### 2. Strava
 
-Optional settings:
+1. Create an app at https://www.strava.com/settings/api (Category: Data Importer,
+   Authorization Callback Domain: `localhost` or your server's address).
+2. Add to `.env`:
 
-    STRIDE_REDIRECT_URI=http://localhost:5000/callback   # if you serve it from another host
-    ATHLETE_WEIGHT_LBS=170                               # starting weight for fuel targets
-    ANTHROPIC_API_KEY=...                                # enables AI insights on the Analytics tab
-    GOOGLE_CLIENT_ID=...                                 # Runna calendar (see below)
+        STRAVA_CLIENT_ID=123456
+        STRAVA_CLIENT_SECRET=abc123...
+
+### 3. Garmin (recovery, all workouts, zones)
+
+1. Create a personal API key at https://connect.garmin.com/app/settings/personalApiToken
+   (choose the longest expiry; it's shown once).
+2. Add `GARMIN_PERSONAL_API_KEY=...` to `.env`.
+3. Check it: `.venv/bin/python3 -m garmin.sync --probe`
+
+Stride backfills 120 days on first start, then syncs every 30 minutes. Link Zwift to Garmin Connect
+so rides count toward load and the plan.
+
+### 4. Optional
+
+    ANTHROPIC_API_KEY=...        # coach brief, weekly check-in, 12-week review (Claude)
+    STRIDE_AI_MODEL=...          # override the Claude model
+    ATHLETE_WEIGHT_LBS=185       # starting weight for fuel targets
+    GOOGLE_CLIENT_ID=...         # Runna calendar (below)
     GOOGLE_CLIENT_SECRET=...
     GOOGLE_REDIRECT_URI=http://localhost:5000/google/callback
+    STRIDE_REDIRECT_URI=http://localhost:5000/callback   # if served from another host
+    FLASK_SECRET_KEY=...         # otherwise one is generated into .flask_secret
 
-`.env` and the saved tokens are in `.gitignore` — keep them private.
-
-### Step 3 — Runna calendar (optional)
-
-The Train and Fuel tabs read your Runna schedule from Google Calendar.
-
-1. In https://console.cloud.google.com create a project and enable the **Google Calendar API**.
-2. Create an **OAuth client ID** (Web application). Add the redirect URI above.
-3. On the consent screen add the scope `https://www.googleapis.com/auth/calendar.readonly` and add
-   your own Google account as a test user.
-4. Put the client ID and secret in `.env`, then use **Connect Runna calendar** in the app.
-
-Without this, Stride still works; the plan just shows Strava activity and rest days.
-
-### Step 4 — Make the start script executable (first time only)
-
-    chmod +x start.sh
+**Runna calendar:** in https://console.cloud.google.com create a project, enable the Google Calendar
+API, create a Web OAuth client with the redirect URI above, add the
+`calendar.readonly` scope, then use **Connect Runna calendar** on the Fuel tab.
+Set the consent screen's publishing status to **In production** (fine for a personal, unverified
+app). In **Testing** status Google expires refresh tokens after 7 days, which disconnects Runna
+every week.
 
 ---
 
-## Running the dashboard
+## Running
 
-    cd /path/to/strava-dashboard
     ./start.sh
 
-Your browser opens automatically. Click "Connect with Strava", authorize, and your dashboard loads.
-To stop: press Ctrl+C in the Terminal window.
+or `nohup .venv/bin/python3 app.py > stride.log 2>&1 &` to run in the background.
+Open http://localhost:5000 (or the server's LAN address) and connect Strava.
+On a phone, use Share → Add to Home Screen for a full-screen app.
 
-Requires Python 3 with `flask` and `requests` (`pip3 install -r requirements.txt`;
-`start.sh` installs them if missing).
+Tests: `.venv/bin/pip install pytest && .venv/bin/python3 -m pytest -q tests`
+
+---
+
+## Data and privacy
+
+- `stride.db` (SQLite) holds Garmin recovery and activities, your Strava activity history,
+  cached AI briefs and the Garmin profile. Delete it to start fresh.
+- OAuth tokens live in `tokens.json` (mode 600) on this machine only, never in browser cookies.
+- `winter_plan.json` is your editable training template.
+- `.env`, tokens, the database and the plan are all in `.gitignore`.
 
 ---
 
 ## Troubleshooting
 
-"Missing Strava credentials" — check your `.env` file for typos or extra spaces.
-
-"This app isn't verified" on Strava — normal for personal apps. Click Authorize anyway.
-
-Port 5000 already in use — on macOS this is often **AirPlay Receiver**
-(System Settings → General → AirDrop & Handoff → turn it off), or run:
-`lsof -i :5000` then `kill <PID>`.
-
-Charts look wrong after switching theme — the page reloads on theme change; refresh if it doesn't.
-
-pip3 not found — install Python from https://python.org or: `brew install python`
-
----
-
-## Versions
-
-| Tag | What it is |
-| --- | --- |
-| `v2.0.0` | iOS 27 restyle (current) |
-| `v1.0.0` | Original Stride, before the restyle |
-
-To go back to the original look: `git checkout v1.0.0`. Each restyled file also has a
-`*.pre-ios27.*` copy of its previous version in the repo.
+- **Garmin "SSL: TLSV1_ALERT_PROTOCOL_VERSION"** — you're on Apple's Python 3.9; use the `.venv` above.
+- **Runna disconnects weekly** — set the Google OAuth consent screen to *In production* (see above).
+- **Port 5000 in use** — on macOS turn off AirPlay Receiver (System Settings → General →
+  AirDrop & Handoff), or `lsof -i :5000` then `kill <PID>`.
+- **Numbers look stale** — Settings → Refresh data pulls new Strava activities immediately;
+  the Readiness card's ↻ button syncs Garmin.
 
 ---
 
 ## Files
 
     strava-dashboard/
-    ├── app.py              — Flask app, API routes, page markup
-    ├── fuel.py             — fuel plan and macro targets
-    ├── peloton.py          — Peloton cross-training recommendations
+    ├── app.py              — Flask app: Strava/Runna routes, page markup
+    ├── display.py          — iPad display (data, lite HTML, page shell)
+    ├── strava_store.py     — local Strava activity history (incremental sync)
+    ├── fuel.py             — fuel day types and macro targets
+    ├── peloton.py          — Peloton class library and picks
+    ├── garmin/             — Garmin Personal API client, sync, readiness, load,
+    │                         winter plan, HR profile, AI brief/digest, routes
     ├── meals.json          — meal plan templates
-    ├── start.sh            — launch script
-    ├── requirements.txt
     ├── static/
-    │   ├── dashboard.js    — data loading, charts, drawers
-    │   ├── css/            — stride-glass.css (design tokens and shell),
-    │   │                     stride-legacy.css (styles for existing components)
-    │   └── js/             — stride-glass.js (theme, glass slider),
-    │                         stride-shell.js (tab navigation, settings sheet)
-    ├── INTEGRATION.md      — notes on the glass shell
-    ├── .env                — your credentials (not in git)
-    └── README.md           — this file
+    │   ├── dashboard.js    — data loading, charts, run drawer
+    │   ├── css/            — glass design tokens, legacy component styles,
+    │   │                     readiness, train, and polish (new views) layers
+    │   ├── js/             — shell (nav), readiness, train, athlete (This week, Recovery)
+    │   ├── vendor/         — Chart.js 4.4.0, Leaflet 1.9.4 (served locally)
+    │   ├── icons/          — app icons;  manifest.webmanifest — home-screen app
+    ├── tests/              — pytest suite
+    ├── start.sh
+    └── requirements.txt

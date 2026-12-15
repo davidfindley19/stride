@@ -1,0 +1,141 @@
+/* Stride iPad display: one glanceable screen, readable from a few feet away.
+   Works back to iOS 10.3: grid uses grid-gap + gap, no flex gap, no color-mix. */
+
+.sgd { min-height: 100vh; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+.sgd a { color: inherit; text-decoration: none; }
+.sgd-main {
+  box-sizing: border-box; min-height: 100vh;
+  padding: calc(env(safe-area-inset-top, 0px) + 18px) 20px calc(env(safe-area-inset-bottom, 0px) + 18px);
+  display: grid; grid-template-columns: 1fr; grid-gap: 14px; gap: 14px;
+}
+.sgd-card { display: block; padding: 20px; border-radius: 26px; }
+.sgd-card > * + * { margin-top: 10px; }
+.sgd-row { display: flex; justify-content: space-between; align-items: baseline; }
+
+/* Header */
+.sgd-head { display: flex; justify-content: space-between; align-items: center; padding: 0 4px; }
+.sgd-date { margin: 0; font-size: 30px; font-weight: 700; letter-spacing: -0.02em; }
+.sgd-sync { font-size: 13px; color: var(--sub); margin-top: 2px; }
+.sgd-sync.is-stale { color: var(--trend-bad); }
+.sgd-head__right { display: flex; align-items: center; }
+.sgd-clock { font-size: 34px; font-weight: 600; margin-right: 14px; }
+.sgd-open { width: 44px; height: 44px; font-size: 18px; }
+
+/* Today */
+.sgd-today__list > * + * { margin-top: 10px; }
+.sgd-sess__title { display: flex; align-items: baseline; font-size: 18px; font-weight: 600; line-height: 1.25; }
+.sgd-sess__title .sg-dot { margin-right: 10px; position: relative; top: -2px; }
+.sgd-sess__meta { font-size: 14px; color: var(--sub); margin: 2px 0 0 18px; }
+.sgd-sess--big .sgd-sess__title { font-size: 40px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.08; }
+.sgd-sess--big .sg-dot { width: 14px; height: 14px; top: -6px; }
+.sgd-sess--big .sgd-sess__meta { font-size: 18px; margin-left: 24px; margin-top: 6px; }
+.sgd-sess.is-done .sgd-sess__title, .sgd-sess.is-swapped .sgd-sess__title { color: var(--sub); }
+.sgd-sess--big.is-done .sgd-sess__title { color: var(--text); }
+.sgd-sess.is-missed .sgd-sess__title { color: var(--sub); text-decoration: line-through; }
+.sgd-rest { font-size: 40px; font-weight: 700; color: var(--sub); }
+.sgd-rest--sm { font-size: 17px; font-weight: 500; }
+.sgd-fuel { display: grid; grid-template-columns: repeat(4, 1fr); grid-gap: 8px; gap: 8px; margin-top: 16px !important; }
+.sgd-fuel:empty { display: none; }
+.sgd-macro { background: var(--inset); border-radius: 16px; padding: 10px 12px; }
+.sgd-macro .sg-label { display: block; font-size: 12px; }
+.sgd-macro__v { font-family: var(--font-num); font-size: 20px; font-weight: 600; }
+.sgd-macro__v small, .sgd-tile__v small { font-size: 13px; font-weight: 500; color: var(--sub); }
+
+/* Readiness */
+.sgd-ready { --ready: var(--ready-none); }
+.sgd-ready[data-call="go"] { --ready: var(--ready-go); }
+.sgd-ready[data-call="reduce"] { --ready: var(--ready-reduce); }
+.sgd-ready[data-call="rest"] { --ready: var(--ready-rest); }
+.sgd-ready__top { display: flex; justify-content: space-between; align-items: center; }
+.sgd-call { background: var(--ready); color: #fff; font-size: 15px; padding: 6px 14px; }
+.sgd-ready__score { display: flex; align-items: baseline; }
+.sgd-score { font-size: 72px; font-weight: 700; line-height: 1; margin-right: 6px; }
+.sgd-meter { height: 10px; background: var(--inset); }
+.sgd-meter > span { display: block; height: 100%; border-radius: 999px; background: var(--ready); width: 0; transition: width .6s ease; }
+.sgd-brief__head { margin: 14px 0 0; font-size: 20px; font-weight: 600; line-height: 1.3; }
+.sgd-brief__body { margin: 6px 0 0; font-size: 16px; line-height: 1.5; color: var(--text); }
+.sgd-brief__body:empty { display: none; }
+.sgd-ready.is-empty .sgd-ready__score, .sgd-ready.is-empty .sgd-meter { display: none; }
+.sgd-ready.is-empty .sgd-brief__head { margin-top: 18px; color: var(--sub); }
+.sgd-ready.is-empty .sgd-brief__body { color: var(--sub); }
+
+/* Week */
+.sgd-week__days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-gap: 8px; gap: 8px; }
+.sgd-day { background: var(--inset); border-radius: 16px; padding: 10px 6px 12px; text-align: center; min-height: 88px; box-sizing: border-box; }
+.sgd-day.is-today { box-shadow: inset 0 0 0 2px var(--accent); }
+.sgd-day__dow { display: block; font-size: 14px; font-weight: 600; color: var(--sub); }
+.sgd-day.is-today .sgd-day__dow { color: var(--text); }
+.sgd-day__dots { margin: 8px 0 6px; min-height: 14px; }
+.sgd-day__dots .sg-wkdot { display: inline-block; margin: 0 2px; vertical-align: middle; }
+.sgd-day__rest { font-size: 12px; color: var(--sub); }
+.sgd-day__title { display: block; font-size: 12px; line-height: 1.25; color: var(--sub); overflow: hidden; max-height: 2.5em; }
+
+/* Recovery tiles */
+.sgd-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-gap: 10px; gap: 10px; }
+.sgd-tile { display: block; padding: 14px 16px; border-radius: 22px; }
+.sgd-tile .sg-label { display: block; font-size: 13px; }
+.sgd-tile__v { font-family: var(--font-num); font-size: 30px; font-weight: 700; letter-spacing: -0.02em; margin: 2px 0; }
+.sgd-tile__note { font-size: 13px; color: var(--sub); }
+.sgd-tile__note.is-warn { color: var(--trend-bad); }
+.sgd-tile__v.is-empty { font-size: 20px; font-weight: 500; color: var(--sub); padding: 6px 0 4px; }
+
+.sgd-next__list > * + * { margin-top: 8px; }
+
+/* Portrait iPad: tighter so a full day fits without scrolling */
+@media (orientation: portrait) and (min-width: 700px) {
+  .sgd-main { grid-gap: 12px; gap: 12px; padding-top: calc(env(safe-area-inset-top, 0px) + 14px); }
+  .sgd-card { padding: 16px 18px; }
+  .sgd-day { min-height: 76px; padding: 8px 4px 10px; }
+  .sgd-score { font-size: 60px; }
+  .sgd-tile { padding: 12px 14px; }
+  .sgd-tile__v { font-size: 26px; }
+}
+
+/* Night: dark theme (set by the script) plus a dimmer screen */
+.sgd-night .sgd-main { opacity: .72; }
+
+/* Landscape iPad: two columns, everything on one screen */
+@media (min-width: 900px) and (orientation: landscape) {
+  .sgd-main { grid-template-columns: 7fr 5fr; grid-template-areas: "head head" "today ready" "week week" "tiles tiles" "next next"; align-content: start; }
+  .sgd-head { grid-area: head; } .sgd-today { grid-area: today; } .sgd-ready { grid-area: ready; }
+  .sgd-week { grid-area: week; } .sgd-tiles { grid-area: tiles; } .sgd-next { grid-area: next; }
+  .sgd-tiles { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .sgd-next { display: flex; flex-direction: row; align-items: baseline; padding-top: 16px; padding-bottom: 16px; }
+  .sgd-next .sgd-sess__meta { display: inline; margin-left: 10px; }
+  .sgd-next .sgd-sess__title { display: inline-flex; }
+  .sgd-score { font-size: 64px; }
+  .sgd-brief__body { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  .sgd-next > * + * { margin-top: 0; margin-left: 18px; }
+  .sgd-next__list { display: flex; flex-wrap: wrap; }
+  .sgd-next__list > * + * { margin-top: 0; margin-left: 24px; }
+}
+/* Larger iPads (11"/12.9"): scale type up */
+@media (min-width: 1150px) and (min-height: 800px) {
+  .sgd-date { font-size: 36px; } .sgd-clock { font-size: 40px; }
+  .sgd-sess--big .sgd-sess__title { font-size: 52px; }
+  .sgd-score { font-size: 88px; } .sgd-brief__head { font-size: 23px; } .sgd-brief__body { font-size: 18px; }
+  .sgd-tile__v { font-size: 36px; } .sgd-day { min-height: 100px; } .sgd-day__title { font-size: 13px; }
+}
+/* Phones */
+@media (max-width: 520px) {
+  .sgd-sess--big .sgd-sess__title { font-size: 30px; }
+  .sgd-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sgd-fuel { grid-template-columns: repeat(2, 1fr); }
+  .sgd-day__title { display: none; }
+}
+
+/* Short landscape screens (1024x768 iPads): trim so a full day still fits */
+@media (min-width: 900px) and (orientation: landscape) and (max-height: 800px) {
+  .sgd-main { grid-gap: 10px; gap: 10px; padding-top: calc(env(safe-area-inset-top, 0px) + 12px); padding-bottom: 12px; }
+  .sgd-date { font-size: 26px; } .sgd-clock { font-size: 30px; }
+  .sgd-card { padding: 16px 18px; }
+  .sgd-sess--big .sgd-sess__title { font-size: 36px; }
+  .sgd-score { font-size: 56px; }
+  .sgd-brief__head { margin-top: 10px; font-size: 18px; }
+  .sgd-brief__body { font-size: 15px; -webkit-line-clamp: 4; }
+  .sgd-day { min-height: 72px; padding: 8px 4px 10px; }
+  .sgd-day__dots { margin: 6px 0 4px; }
+  .sgd-tile { padding: 10px 14px; }
+  .sgd-tile__v { font-size: 26px; }
+  .sgd-next { padding-top: 12px; padding-bottom: 12px; }
+}

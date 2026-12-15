@@ -20,3 +20,21 @@ stride-glass/
 google_oauth_patch.py
 GOOGLE_SETUP.md
 recovery_meals.json
+
+# local data and secrets
+stride.db
+stride.db-wal
+stride.db-shm
+.garmin_token.json
+.flask_secret
+.venv/
+winter_plan.json
+weight_log.json
+shoes.json
+race.json
+
+# archived old copies (kept out of git)
+archive/
+
+# scratch
+_to_delete/

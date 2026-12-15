@@ -15,7 +15,7 @@ Athlete profile:
 """
 
 import re
-import math
+
 
 HEIGHT_IN  = 73
 EST_MAX_HR = 190
@@ -147,7 +147,8 @@ def classify_activity(
         return "rest"
 
     if activity_type in LOW_INTENSITY_TYPES:
-        return "easy" if moving_time_sec >= 1800 else "rest"
+        # Everyday walks shouldn't bump carbs; only long efforts (60+ min) count
+        return "easy" if moving_time_sec >= 3600 else "rest"
 
     if activity_type in STRENGTH_TYPES:
         return _classify_strength(avg_hr, moving_time_sec)
@@ -206,11 +207,15 @@ def classify_day(
     else:                      return "hard"
 
 
-def classify_runna_event(title: str) -> str:
-    """Parse a Runna Google Calendar event title into a day type."""
+def classify_runna_event(title: str, description: str = "") -> str:
+    """Parse a Runna Google Calendar event into a day type.
+    Titles like "Over and Unders 1km" don't name the workout type; the first
+    part of the description does ("Tempo • 2.5mi • 20m - 30m")."""
     if not title:
         return "rest"
     t = title.lower()
+    first_line = (description or "").strip().split("\n")[0]
+    kind = first_line.split("•")[0].lower() if "•" in first_line else ""
 
     if any(k in t for k in ["rest", "cross training", "cross-training", "off"]):
         return "rest"
@@ -218,7 +223,7 @@ def classify_runna_event(title: str) -> str:
         mins = _extract_minutes(title)
         if mins and mins < 60: return "moderate"
         return "long"
-    if any(k in t for k in ["tempo", "interval", "intervals", "fartlek",
+    if any(k in f"{t} {kind}" for k in ["tempo", "interval", "intervals", "fartlek",
                               "hill repeat", "hills", "speed", "track",
                               "race", "time trial", "threshold"]):
         return "hard"
@@ -285,7 +290,7 @@ TIMING = {
         "notes":   "312g carbs gives you enough glycogen to perform and recover without excess. Spread protein across 4-5 meals — 40-50g per sitting.",
     },
     "hard": {
-        "label":   "Hard / Tempo / Heavy Lifting",
+        "label":   "Hard day",
         "color":   "green",
         "summary": "High carb day. Aggressive fueling before and after. Performance depends on glycogen.",
         "pre":     "2-3 hrs before: 500-600 cal carb-rich meal — white rice + lean protein, pasta, or a large bagel with eggs. Low fiber, low fat. 30-45 min before: gel or banana.",

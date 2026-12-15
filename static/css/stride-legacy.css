@@ -231,3 +231,11 @@ body::before { display: none; }
 /* iOS scrollers: no visible bars */
 * { scrollbar-width: none; }
 *::-webkit-scrollbar { display: none; }
+
+/* Run map: OpenStreetMap tiles are light; dim + invert them in dark mode */
+#runMap .leaflet-tile-pane { transition: filter .2s ease; }
+:root[data-theme="dark"] #runMap .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) #runMap .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9) saturate(.6); }
+}
+#runMap .leaflet-control-attribution { font-size: 10px; background: rgba(255,255,255,.7); }
