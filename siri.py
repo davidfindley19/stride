@@ -71,6 +71,12 @@ def payload(today: date, readiness: dict | None = None, recovery: dict | None = 
     return out
 
 
+def _spoken(text: str) -> str:
+    """Runna titles say "3.5mi"; Siri reads that as letters."""
+    text = re.sub(r"(\d)\s?mi\b", r"\1 miles", text)
+    return re.sub(r"(\d)\s?km\b", r"\1 kilometres", text)
+
+
 def to_text(p: dict) -> str:
     lines = [f"{p['date_label']}."]
     r = p.get("readiness")
@@ -117,4 +123,4 @@ def to_text(p: dict) -> str:
         lines.append("Fuel: " + ", ".join(bits) + ".")
     if len(lines) == 1:
         lines.append("Nothing to report yet.")
-    return "\n".join(lines) + "\n"
+    return _spoken("\n".join(lines)) + "\n"

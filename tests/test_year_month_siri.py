@@ -189,7 +189,7 @@ def test_siri_text_reads_well():
         "Tuesday, December 15.",
         "Readiness 78, go easy.",
         "Sleep 7 hr 12 min, score 81.",
-        "Today: Burn Boot Camp, 45 min, done. Easy Run, 3.5mi, 30 min, optional.",
+        "Today: Burn Boot Camp, 45 min, done. Easy Run, 3.5 miles, 30 min, optional.",
         "Also done: Ride, 20 min.",
         "Tomorrow: Zwift structured workout, 50 min.",
         "Fuel: 2,650 calories, 290 g carbs, 190 g protein.",

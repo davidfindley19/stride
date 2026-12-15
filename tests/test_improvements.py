@@ -113,3 +113,9 @@ def test_passcode_redacted_from_request_log(app_client):
                             '%s - - [%s] "%s" %s %s', ("192.168.50.20", "now", "GET /api/today.txt?key=246810&x=1 HTTP/1.1", "200", "-"), None)
     stride._RedactKey().filter(rec)
     assert "246810" not in rec.getMessage() and "key=***&x=1" in rec.getMessage()
+
+
+def test_siri_reads_distances_as_words():
+    import siri
+    assert siri._spoken("3.5mi Easy Run, 37 min. 400s into 200s, 3.4 mi. 5km") == \
+        "3.5 miles Easy Run, 37 min. 400s into 200s, 3.4 miles. 5 kilometres"

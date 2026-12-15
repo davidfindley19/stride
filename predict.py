@@ -92,9 +92,11 @@ def hard_hr_threshold(profile: dict | None) -> float | None:
     return None
 
 
-def _item(kind, meters, time_s, day, name, source, ident, hard):
+def _item(kind, meters, time_s, day, name, source, ident, hard, easy=False):
+    """easy: heart rate shows it wasn't a hard effort, so it understates race pace."""
     return {"kind": kind, "meters": float(meters), "time_s": float(time_s), "date": day.isoformat(),
-            "name": name or "Run", "source": source, "id": ident, "hard": bool(hard)}
+            "name": name or "Run", "source": source, "id": ident, "hard": bool(hard),
+            "easy": bool(easy) and not hard}
 
 
 def _plausible(meters: float, time_s: float) -> bool:
@@ -123,7 +125,8 @@ def strava_evidence(runs: list[dict], today: date, hard_hr: float | None = None)
             continue
         hr = r.get("average_heartrate")
         out.append(_item("race" if race else "run", meters, time_s, d, r.get("name"), "strava", r.get("id"),
-                         race or bool(hard_hr and hr and hr >= hard_hr)))
+                         race or bool(hard_hr and hr and hr >= hard_hr),
+                         easy=not race and bool(hard_hr and hr and hr < hard_hr)))
     return out
 
 
@@ -162,6 +165,7 @@ def garmin_evidence(rows: list[dict], today: date, hard_hr: float | None = None)
         for key, meters in GARMIN_SPLITS.items():
             s = raw.get(key)
             if isinstance(s, (int, float)) and _plausible(meters, s):
+                # a split's own effort isn't known from the run's average HR, so never "easy"
                 items.append(_item("split", meters, s, d, row.get("name"), "garmin", row.get("activity_id"), hard))
     return items, vo2
 
@@ -186,6 +190,8 @@ def _best(pool: list[dict], to_m: float, today: date):
 def _confidence(basis: dict, to_m: float, today: date) -> str:
     ratio, days = to_m / basis["meters"], _age_days(basis, today)
     strong = basis["kind"] == "race" or basis["hard"]
+    if basis.get("easy"):
+        return "low"          # an easy run only says you're at least this fast
     if basis["meters"] >= SHORT_M and ratio <= 2.5 and days <= HARD_RECENT_DAYS and strong:
         return "high"
     if ratio <= 4.5 and days <= 70:
@@ -265,6 +271,8 @@ def source_line(p: dict, today: date, vo2: dict | None) -> str:
     line = "Based on " + describe(p["basis"], today)
     if p["helper"]:
         line += f", nudged by a faster {SPLIT_LABEL.get(p['helper']['meters'], 'short')} split"
+    if p["basis"].get("easy"):
+        line += ". That was an easy effort, so you'd likely race faster"
     return line
 
 

@@ -65,8 +65,9 @@ def test_short_split_only_pulls_a_third_of_the_way():
     L, S = predict.project(ev_long, 5000, TODAY), predict.project(ev_short, 5000, TODAY)
     assert S < L
     assert p["time_s"] == round(L - (L - S) / 3)
-    assert p["source"] == "Based on a 5.0 mi run 7 days ago (50:00), nudged by a faster 1 km split"
-    assert p["confidence"] == "medium"                     # an easy run is never high confidence
+    assert p["source"] == ("Based on a 5.0 mi run 7 days ago (50:00), nudged by a faster 1 km split. "
+                           "That was an easy effort, so you'd likely race faster")
+    assert p["confidence"] == "low"                        # an easy run only sets a floor
 
 
 def test_short_efforts_scale_with_a_steeper_exponent():

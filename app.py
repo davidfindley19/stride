@@ -1577,7 +1577,7 @@ def _strava_shoes(activities):
         total = m_to_mi(gear.get("distance") or 0)
         pct = round(total / alert * 100) if alert else 0
         out.append({
-            "id": gid, "name": gear.get("name") or gear.get("model_name") or "Shoe",
+            "id": gid, "name": " ".join((gear.get("name") or gear.get("model_name") or "Shoe").split()),
             "brand": gear.get("brand_name"), "model": gear.get("model_name"),
             "retired": bool(gear.get("retired")), "primary": bool(gear.get("primary")),
             "total_miles": round(total, 1), "alert_miles": alert, "alert_pct": pct,
