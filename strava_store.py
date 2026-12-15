@@ -69,8 +69,11 @@ def sync(db_path: str, fetch_page: FetchPage, force: bool = False) -> dict:
             if not force and time.time() - last < REFRESH_SECONDS:
                 return {"fetched": 0, "mode": "fresh"}
             newest = conn.execute("SELECT MAX(start_date) FROM strava_activities").fetchone()[0]
-            after = (_epoch(newest) - OVERLAP_SECONDS) if newest and not force else None
-            fetched = 0
+            # A first backfill that failed partway has rows but must start over,
+            # or the older pages would never be fetched
+            backfilled = _meta(conn, "full_done") == "1" or _meta(conn, "last_sync") is not None
+            after = (_epoch(newest) - OVERLAP_SECONDS) if newest and backfilled and not force else None
+            fetched, seen, complete = 0, set(), False
             for page in range(1, MAX_PAGES + 1):
                 data = fetch_page(page, PER_PAGE, after)
                 if data is None:            # request failed: keep what we have, retry later
@@ -78,12 +81,23 @@ def sync(db_path: str, fetch_page: FetchPage, force: bool = False) -> dict:
                 for a in data:
                     if "id" not in a:
                         continue
+                    seen.add(a["id"])
                     conn.execute(
                         "INSERT OR REPLACE INTO strava_activities (id, start_date, type, json) VALUES (?,?,?,?)",
                         (a["id"], a.get("start_date") or a.get("start_date_local") or "", a.get("type"), json.dumps(a)))
+                conn.commit()   # page by page: don't hold the write lock across HTTP calls
                 fetched += len(data)
                 if len(data) < PER_PAGE:
+                    complete = True
                     break
+            if complete:
+                # Activities deleted on Strava: anything stored in the window we
+                # just fetched in full that didn't come back
+                gone = [i for i, sd in conn.execute("SELECT id, start_date FROM strava_activities")
+                        if i not in seen and (after is None or (sd and _epoch(sd) > after))]
+                conn.executemany("DELETE FROM strava_activities WHERE id=?", [(i,) for i in gone])
+                if after is None:
+                    _set_meta(conn, "full_done", 1)
             _set_meta(conn, "last_sync", time.time())
             conn.commit()
             return {"fetched": fetched, "mode": "incremental" if after else "full"}

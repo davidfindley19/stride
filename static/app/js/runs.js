@@ -187,12 +187,12 @@ function renderEfficiency(el, p) {
   const box = h("div.chart");
   body(el,
     h("div.hero-row", { style: { marginBottom: "10px" } },
-      h("div.big.num", last.toFixed(1)),
+      h("div.big.num", last.toFixed(2)),
       h("span.pill", { class: pct > 2 ? "pill--good" : pct < -2 ? "pill--warn" : "" }, `${pct >= 0 ? "+" : "−"}${Math.abs(pct).toFixed(0)}% over ${e.length * 4} weeks`)),
     box,
-    h("p.chart-note", "Speed per heartbeat in 4-week blocks. Up is better: faster at the same heart rate."));
+    h("p.chart-note", "Metres covered per heartbeat, in 4-week blocks. Up is better: faster at the same heart rate."));
   requestAnimationFrame(() => makeChart(box, () => {
-    const o = chartOptions({ beginAtZero: false, yTicks: (v) => v.toFixed(1) });
+    const o = chartOptions({ beginAtZero: false, yTicks: (v) => v.toFixed(2) });
     o.plugins.tooltip.callbacks = { label: (c) => { const x = e[c.dataIndex]; return [` Efficiency ${x.eff.toFixed(2)}`, ` ${x.pace_fmt}/mi at ${x.hr} bpm`]; } };
     return {
       type: "line",

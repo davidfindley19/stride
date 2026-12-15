@@ -7,6 +7,7 @@ from flask import Flask, redirect, request, session, jsonify, render_template_st
 import requests
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+DATA_DIR = HERE   # weight_log.json, shoes.json, race.json (tests point this elsewhere)
 log = logging.getLogger("stride")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -47,6 +48,40 @@ def _secret_key():
 import mimetypes
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 
+# Data files (.env, tokens, weight log, shoes, race) are read-modify-written by
+# threaded request handlers. Writes go to a temp file that replaces the original,
+# so a reader never sees a half-written file and a crash can't truncate one.
+_data_lock = threading.RLock()
+
+
+def _write_atomic(path, text, mode=None):
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+    if mode is not None:
+        os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def _read_json_list(path):
+    """A JSON list from disk, [] if the file doesn't exist yet. Raises if it
+    exists but can't be parsed, so a save never overwrites data it couldn't read."""
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        data = json.load(f)
+    if not isinstance(data, list):
+        raise ValueError(f"{os.path.basename(path)} is not a list")
+    return data
+
+
+def _finite(value, default=0.0):
+    """float(value), rejecting NaN/inf (which would end up in files and break JSON)."""
+    v = float(value if value is not None else default)
+    if not math.isfinite(v):
+        raise ValueError("not a finite number")
+    return v
+
 app = Flask(__name__)
 app.secret_key = _secret_key()
 
@@ -85,12 +120,8 @@ def _load_tokens():
         return {}
 
 def _save_tokens(data):
-    with open(_TOKENS_PATH, "w") as f:
-        _json_mod.dump(data, f, indent=2)
-    try:
-        os.chmod(_TOKENS_PATH, 0o600)
-    except OSError:
-        pass
+    # Atomic, so a request reading tokens mid-refresh never sees an empty file
+    _write_atomic(_TOKENS_PATH, _json_mod.dumps(data, indent=2), mode=0o600)
 
 def _get_token(key, default=None):
     return _load_tokens().get(key) or default
@@ -1175,14 +1206,18 @@ def api_fuel_weight():
     if not _get_token("access_token"):
         return jsonify({"error": "not authenticated"}), 401
     try:
-        data = request.get_json()
-        weight = float(data.get("weight_lbs", 0))
-        if weight < 100 or weight > 400:
+        data = request.get_json() or {}
+        try:
+            weight = _finite(data.get("weight_lbs"))
+        except (TypeError, ValueError):
+            return jsonify({"error": "invalid weight"}), 400
+        if not 100 <= weight <= 400:
             return jsonify({"error": "invalid weight"}), 400
  
         here = os.path.dirname(os.path.abspath(__file__))
         env_path = os.path.join(here, ".env")
  
+        _data_lock.acquire()
         # Read existing .env
         try:
             with open(env_path) as f:
@@ -1202,13 +1237,17 @@ def api_fuel_weight():
         if not updated:
             new_lines.append(f"ATHLETE_WEIGHT_LBS={weight}\n")
  
-        with open(env_path, "w") as f:
-            f.writelines(new_lines)
+        _write_atomic(env_path, "".join(new_lines))
  
         return jsonify({"ok": True, "weight_lbs": weight})
  
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+    finally:
+        try:
+            _data_lock.release()
+        except RuntimeError:   # failed before acquiring
+            pass
 
 
 @app.route("/api/meals")
@@ -1232,31 +1271,36 @@ def api_weight_history():
     """Store and retrieve weight log entries."""
     if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
     import json as _json
-    weight_log_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "weight_log.json")
+    weight_log_path = os.path.join(DATA_DIR, "weight_log.json")
 
     if request.method == "POST":
-        data = request.get_json()
-        weight = float(data.get("weight_lbs", 0))
-        date   = data.get("date", datetime.now().strftime("%Y-%m-%d"))
-        if weight < 100 or weight > 400:
-            return jsonify({"error": "invalid weight"}), 400
+        data = request.get_json() or {}
+        date = data.get("date") or datetime.now().strftime("%Y-%m-%d")
         try:
-            log = _json.load(open(weight_log_path)) if os.path.exists(weight_log_path) else []
-        except Exception:
-            log = []
-        # Update or append
-        existing = next((e for e in log if e["date"] == date), None)
-        if existing:
-            existing["weight"] = weight
-        else:
-            log.append({"date": date, "weight": weight})
-        log.sort(key=lambda x: x["date"])
-        _json.dump(log, open(weight_log_path,"w"), indent=2)
+            weight = _finite(data.get("weight_lbs"))
+            datetime.strptime(date, "%Y-%m-%d")
+        except (TypeError, ValueError):
+            return jsonify({"error": "invalid weight or date"}), 400
+        if not 100 <= weight <= 400:
+            return jsonify({"error": "invalid weight"}), 400
+        with _data_lock:
+            try:
+                log = _read_json_list(weight_log_path)
+            except (OSError, ValueError) as e:
+                return jsonify({"error": f"weight_log.json is unreadable, not overwriting it: {e}"}), 500
+            # Update or append
+            existing = next((e for e in log if e["date"] == date), None)
+            if existing:
+                existing["weight"] = weight
+            else:
+                log.append({"date": date, "weight": weight})
+            log.sort(key=lambda x: x["date"])
+            _write_atomic(weight_log_path, _json.dumps(log, indent=2))
         return jsonify({"ok": True, "entries": len(log)})
     else:
         try:
-            log = _json.load(open(weight_log_path)) if os.path.exists(weight_log_path) else []
-        except Exception:
+            log = _read_json_list(weight_log_path)
+        except (OSError, ValueError):
             log = []
         return jsonify({"entries": log})
 
@@ -1266,42 +1310,49 @@ def api_shoes():
     """Shoe tracker — log shoes with mileage alerts."""
     if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
     import json as _json
-    shoes_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "shoes.json")
+    shoes_path = os.path.join(DATA_DIR, "shoes.json")
 
     if request.method == "POST":
-        data   = request.get_json()
-        name   = data.get("name","").strip()
-        miles  = float(data.get("start_miles", 0))
-        alert  = int(data.get("alert_miles", 400))
-        shoe_id = data.get("id", datetime.now().strftime("%Y%m%d%H%M%S"))
-        if not name: return jsonify({"error":"name required"}), 400
+        data   = request.get_json() or {}
+        name   = (data.get("name") or "").strip()
         try:
-            shoes = _json.load(open(shoes_path)) if os.path.exists(shoes_path) else []
-        except Exception:
-            shoes = []
-        existing = next((s for s in shoes if s["id"] == shoe_id), None)
-        if existing:
-            existing.update({"name":name,"start_miles":miles,"alert_miles":alert})
-        else:
-            shoes.append({"id":shoe_id,"name":name,"start_miles":miles,"alert_miles":alert,"added":datetime.now().strftime("%Y-%m-%d")})
-        _json.dump(shoes, open(shoes_path,"w"), indent=2)
+            miles = _finite(data.get("start_miles"), 0)
+            alert = int(_finite(data.get("alert_miles"), 400))
+        except (TypeError, ValueError):
+            return jsonify({"error": "invalid mileage"}), 400
+        if miles < 0 or alert < 1:
+            return jsonify({"error": "mileage must be positive"}), 400
+        shoe_id = data.get("id") or datetime.now().strftime("%Y%m%d%H%M%S")
+        if not name: return jsonify({"error":"name required"}), 400
+        with _data_lock:
+            try:
+                shoes = _read_json_list(shoes_path)
+            except (OSError, ValueError) as e:
+                return jsonify({"error": f"shoes.json is unreadable, not overwriting it: {e}"}), 500
+            existing = next((s for s in shoes if s["id"] == shoe_id), None)
+            if existing:
+                existing.update({"name":name,"start_miles":miles,"alert_miles":alert})
+            else:
+                shoes.append({"id":shoe_id,"name":name,"start_miles":miles,"alert_miles":alert,"added":datetime.now().strftime("%Y-%m-%d")})
+            _write_atomic(shoes_path, _json.dumps(shoes, indent=2))
         return jsonify({"ok": True})
 
     elif request.method == "DELETE":
         shoe_id = request.args.get("id")
-        try:
-            shoes = _json.load(open(shoes_path)) if os.path.exists(shoes_path) else []
-        except Exception:
-            shoes = []
-        shoes = [s for s in shoes if s["id"] != shoe_id]
-        _json.dump(shoes, open(shoes_path,"w"), indent=2)
+        with _data_lock:
+            try:
+                shoes = _read_json_list(shoes_path)
+            except (OSError, ValueError) as e:
+                return jsonify({"error": f"shoes.json is unreadable, not overwriting it: {e}"}), 500
+            shoes = [s for s in shoes if s["id"] != shoe_id]
+            _write_atomic(shoes_path, _json.dumps(shoes, indent=2))
         return jsonify({"ok": True})
 
     else:
         # GET — return shoes with calculated mileage from Strava
         try:
-            shoes = _json.load(open(shoes_path)) if os.path.exists(shoes_path) else []
-        except Exception:
+            shoes = _read_json_list(shoes_path)
+        except (OSError, ValueError):
             shoes = []
         runs = fetch_runs_only()
         # Try to match by gear_id from Strava, otherwise sum all runs since added date
@@ -1315,7 +1366,7 @@ def api_shoes():
             run_miles = round(sum(m_to_mi(r["distance"]) for r in shoe_runs), 1)
             shoe["run_miles"]   = run_miles
             shoe["total_miles"] = round(run_miles + shoe.get("start_miles",0), 1)
-            shoe["alert_pct"]   = round(shoe["total_miles"] / shoe.get("alert_miles",400) * 100)
+            shoe["alert_pct"]   = round(shoe["total_miles"] / (shoe.get("alert_miles") or 400) * 100)
             shoe["alert_status"] = "ok" if shoe["alert_pct"] < 80 else ("warning" if shoe["alert_pct"] < 100 else "replace")
         return jsonify({"shoes": shoes})
 
@@ -1363,56 +1414,70 @@ def api_race_plan():
     """Race planner — store race and return training structure."""
     if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
     import json as _json
-    race_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "race.json")
+    race_path = os.path.join(DATA_DIR, "race.json")
 
     if request.method == "POST":
-        data = request.get_json()
-        _json.dump(data, open(race_path,"w"), indent=2)
+        data = request.get_json() or {}
+        try:
+            datetime.strptime(str(data.get("date")), "%Y-%m-%d")
+        except ValueError:
+            return jsonify({"error": "race date must be YYYY-MM-DD"}), 400
+        race = {"name": str(data.get("name") or "").strip() or "Race", "date": data["date"],
+                "distance": str(data.get("distance") or "5K")}
+        with _data_lock:
+            _write_atomic(race_path, _json.dumps(race, indent=2))
         return jsonify({"ok": True})
 
     try:
         race = _json.load(open(race_path)) if os.path.exists(race_path) else None
+        race_date = datetime.strptime(race["date"], "%Y-%m-%d").date() if race else None
     except Exception:
         race = None
 
     if not race:
         return jsonify({"race": None})
 
-    # Calculate weeks to race
-    race_date = datetime.strptime(race["date"], "%Y-%m-%d")
-    today     = datetime.now()
-    days_out  = (race_date - today).days
-    weeks_out = days_out // 7
+    # Calendar days, so the day before is "1 day to go" and race day is 0
+    days_out  = (race_date - datetime.now().date()).days
+    weeks_out = max(days_out, 0) // 7
 
     # Build phase structure based on distance and time available
     distance = race.get("distance", "5K")
     dist_map = {"5K":3.1,"10K":6.2,"Half Marathon":13.1,"Marathon":26.2,"50K":31,"50M":50,"100K":62,"100M":100}
     dist_miles = dist_map.get(distance, 6.2)
 
-    # Phase structure
-    if weeks_out <= 4:
+    # Phase structure. Phases always add up to the weeks left: Taper first,
+    # then Build up to its usual length, and Base only if there's time left.
+    def fit(taper, build_max, focus):
+        build = min(build_max, weeks_out - taper)
+        base = weeks_out - taper - build
+        out = [{"name": "Base", "weeks": base, "focus": focus[0]}] if base > 0 else []
+        return out + [{"name": "Build", "weeks": build, "focus": focus[1]},
+                      {"name": "Taper", "weeks": taper, "focus": focus[2]}]
+
+    if days_out < 0:
+        phases = []
+    elif weeks_out <= 4:
         phases = [{"name":"Taper","weeks":weeks_out,"focus":"Easy runs, stay sharp, trust your training"}]
     elif dist_miles <= 6.2:
         phases = [
-            {"name":"Build","weeks":max(1,weeks_out-2),"focus":"Speed work, tempo runs, increase mileage"},
+            {"name":"Build","weeks":weeks_out-2,"focus":"Speed work, tempo runs, increase mileage"},
             {"name":"Taper","weeks":2,"focus":"Cut volume 40%, keep intensity, race-pace work"},
         ]
     elif dist_miles <= 13.1:
-        phases = [
-            {"name":"Base","weeks":max(1,weeks_out-6),"focus":"Easy mileage, aerobic base building"},
-            {"name":"Build","weeks":4,"focus":"Long runs, tempo, lactate threshold work"},
-            {"name":"Taper","weeks":2,"focus":"Cut volume 40%, keep intensity, race-day prep"},
-        ]
+        phases = fit(2, 4, ("Easy mileage, aerobic base building",
+                            "Long runs, tempo, lactate threshold work",
+                            "Cut volume 40%, keep intensity, race-day prep"))
     else:
-        phases = [
-            {"name":"Base","weeks":max(1,weeks_out-10),"focus":"Easy mileage, build to long run distance"},
-            {"name":"Build","weeks":6,"focus":"Peak long runs, back-to-back long efforts, fueling practice"},
-            {"name":"Taper","weeks":3,"focus":"Cut volume 50%, maintain frequency, trust the process"},
-        ]
+        phases = fit(3, 6, ("Easy mileage, build to long run distance",
+                            "Peak long runs, back-to-back long efforts, fueling practice",
+                            "Cut volume 50%, maintain frequency, trust the process"))
 
     # Fuel adjustment for race week
     fuel_note = ""
-    if days_out <= 7:
+    if days_out < 0:
+        pass
+    elif days_out <= 7:
         fuel_note = "Race week: carb load 3 days out. 487g+ carbs/day. Reduce fiber. Race morning: familiar breakfast 2-3 hrs before."
     elif days_out <= 14:
         fuel_note = "Two weeks out: practice race-day nutrition on your long run this weekend."
@@ -1508,15 +1573,19 @@ def api_performance():
         ctl_days, atl_days = [], []
         today = now.date()
         start = today - timedelta(weeks=16)
-        day = start
+        # Warm the averages up on earlier history (up to a year) so the chart
+        # doesn't start from zero fitness 16 weeks ago
+        first_load = min((d0 for d0, v in daily_load.items() if v), default=start)
+        day = max(min(first_load, start), start - timedelta(days=365))
         ctl = atl = 0.0
         k_ctl, k_atl = 1/42, 1/7
         while day <= today:
             load = daily_load.get(day, 0)
             ctl  = ctl  + k_ctl * (load - ctl)
             atl  = atl  + k_atl * (load - atl)
-            ctl_days.append(round(ctl, 1))
-            atl_days.append(round(atl, 1))
+            if day >= start:
+                ctl_days.append(round(ctl, 1))
+                atl_days.append(round(atl, 1))
             day += timedelta(days=1)
         date_labels = [(start + timedelta(days=i)).strftime("%b %d") for i in range((today-start).days+1)]
         # Thin to ~80 points
@@ -1540,7 +1609,7 @@ def api_performance():
                 block = age_weeks // 4
                 if block < 13:  # last ~12 months
                     pace_sec = 1609.344 / r["average_speed"]
-                    eff = r["average_heartrate"] / (1609.344 / r["average_speed"] / 60)  # bpm per min/mile
+                    eff = r["average_speed"] * 60 / r["average_heartrate"]  # metres per heartbeat: up = fitter
                     eff_blocks[block].append((pace_sec, r["average_heartrate"], eff))
         eff_trend = []
         for block in sorted(eff_blocks.keys(), reverse=True):
