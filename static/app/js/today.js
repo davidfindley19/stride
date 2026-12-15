@@ -6,6 +6,8 @@ import {
 } from "./core.js";
 import { openRun } from "./run-detail.js";
 import { sessionRow, droppedBanner } from "./plan-ui.js";
+import { weatherCard } from "./weather.js";
+import { bedtimeCard } from "./bedtime.js";
 
 const CALL = {
   go:     { label: "Go",      pill: "pill--good", note: "Recovered. Train as planned." },
@@ -29,8 +31,11 @@ export async function mount(root) {
     vitals: card("Last night", { icon: "moon", color: "var(--sleep)", info: "vitals", cls: "span-5", aside: h("a.link-btn", { href: "#health" }, "Trends", icon("chevron")) }, skeleton(5)),
     week: card("This week", { icon: "layers", info: "week" }, skeleton(4)),
     recent: card("Recent runs", { icon: "run", color: "var(--s-run)", aside: h("a.link-btn", { href: "#runs" }, "All runs", icon("chevron")) }, skeleton(3, 40)),
+    weather: weatherCard(),   // fills itself in (weather.js)
+    bedtime: bedtimeCard(),   // hidden until the evening (bedtime.js)
   };
-  clear(root, slots.rings, slots.coach, slots.plan, slots.fuel, slots.vitals, h("div.stack.span-7", slots.week, slots.recent));
+  clear(root, slots.rings, h("div.stack.span-5", slots.coach, slots.bedtime), slots.plan, h("div.stack.span-5", slots.weather, slots.fuel),
+    slots.vitals, h("div.stack.span-7", slots.week, slots.recent));
 
   const rec = api("/api/recovery/today");
   const hist = api("/api/recovery/history?days=45");

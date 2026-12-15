@@ -49,6 +49,7 @@ def _conn():
 
 
 def run_sync(days: int = 3) -> dict:
+    global _sleep_backfilled
     if not read_env("GARMIN_PERSONAL_API_KEY"):
         _status.update(error="GARMIN_PERSONAL_API_KEY not set in .env")
         return _status
@@ -61,6 +62,8 @@ def run_sync(days: int = 3) -> dict:
         conn.close()
         _status.update(last_sync=datetime.now().isoformat(timespec="seconds"),
                        result=result, error=None)
+        if days >= SLEEP_BACKFILL_DAYS and isinstance(result.get("sleep"), int):
+            _sleep_backfilled = True   # sleep service answered: don't reach back again
     except GarminAuthError as exc:
         _status.update(error=str(exc))
     except Exception as exc:
@@ -70,15 +73,33 @@ def run_sync(days: int = 3) -> dict:
     return _status
 
 
+# Sleep start/end times and sleep need were stored later than the rest of
+# recovery_daily; the bedtime target needs a few weeks of them, so the first
+# background sync after an upgrade reaches back this far once.
+SLEEP_BACKFILL_DAYS = 42
+_sleep_backfilled = False
+
+
+def _sleep_times_missing(conn) -> bool:
+    """Recent nights with sleep but no stored sleep times (synced before they were kept)."""
+    n = conn.execute(
+        "SELECT COUNT(*) FROM recovery_daily WHERE date >= ? AND sleep_seconds IS NOT NULL "
+        "AND sleep_end_local IS NULL",
+        (str(date.today() - timedelta(days=SLEEP_BACKFILL_DAYS - 1)),)).fetchone()[0]
+    return n >= 5
+
+
 def _sync_days() -> int:
     """Days to sync: 120 on first start, else back to the newest stored day
     (plus a little overlap), so gaps from the Mac being off get filled."""
     conn = _conn()
     newest = conn.execute("SELECT MAX(date) FROM recovery_daily").fetchone()[0]
+    backfill = not _sleep_backfilled and newest and _sleep_times_missing(conn)
     conn.close()
     if not newest:
         return 120
-    return max(3, min(120, (date.today() - date.fromisoformat(newest)).days + 3))
+    days = max(3, min(120, (date.today() - date.fromisoformat(newest)).days + 3))
+    return max(days, SLEEP_BACKFILL_DAYS) if backfill else days
 
 
 def start_background_sync() -> None:
