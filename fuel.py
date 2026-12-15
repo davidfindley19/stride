@@ -7,7 +7,7 @@ Macro philosophy:
   - Protein: 200-220g daily, every day — non-negotiable foundation
   - Carbs: hard periodization — rest=150g, easy=237g, moderate=312g, hard=412g, long=487g
   - Fat: steady 75-85g regardless of day type
-  - Calories: ~2,400 rest → ~4,100 long
+  - Calories: from the macros (~2,075 rest → ~3,600 long)
 
 Athlete profile:
   HEIGHT_IN = 73   (6'1")
@@ -19,6 +19,27 @@ import re
 
 HEIGHT_IN  = 73
 EST_MAX_HR = 190
+# Heart-rate zone floors (bpm) for zones 1-5 from the watch; app.py sets these
+# from Garmin's HR zones. None falls back to Garmin's default % of max HR.
+HR_FLOORS = None
+
+
+def _hr_zone_floors() -> list:
+    if HR_FLOORS and len(HR_FLOORS) == 5 and all(HR_FLOORS):
+        return HR_FLOORS
+    return [round(EST_MAX_HR * p) for p in (0.50, 0.60, 0.70, 0.80, 0.90)]
+
+
+def _hr_effort(avg_hr: float) -> str:
+    """Effort from average HR using the watch's zones: below zone 3 is easy,
+    zone 3 moderate, zone 4+ hard. (A flat 75% of max used to call many easy
+    runs hard.)"""
+    f = _hr_zone_floors()
+    if avg_hr >= f[3]:
+        return "hard"
+    if avg_hr >= f[2]:
+        return "moderate"
+    return "easy"
 
 DAY_TYPES = ["rest", "easy", "moderate", "hard", "long"]
 
@@ -56,13 +77,9 @@ MACRO_TARGETS = {
     "long":     {"protein_g": 220, "carbs_g": 487, "fat_g": 85},
 }
 
-ACTIVITY_MULTIPLIER = {
-    "rest":     1.35,
-    "easy":     1.55,
-    "moderate": 1.65,
-    "hard":     1.80,
-    "long":     1.95,
-}
+# Everyday movement without training (the rest-day level); training is added
+# on top from EXTRA_BURN.
+BASE_MULTIPLIER = 1.35
 
 EXTRA_BURN = {
     "rest":     0,
@@ -105,10 +122,10 @@ def compute_bmr(weight_lbs: float, height_in: int = HEIGHT_IN, age: int = 32) ->
 
 
 def tdee_for_day(bmr: float, day_type: str) -> float:
-    """TDEE = BMR x activity multiplier + extra burn estimate."""
-    multiplier = ACTIVITY_MULTIPLIER.get(day_type, 1.4)
-    extra      = EXTRA_BURN.get(day_type, 0)
-    return round(bmr * multiplier + extra)
+    """Estimated burn: BMR x everyday movement, plus the day's training.
+    (A per-day-type activity multiplier on top of the extra burn counted the
+    training twice.) Days with Garmin data show the watch's measured burn instead."""
+    return round(bmr * BASE_MULTIPLIER + EXTRA_BURN.get(day_type, 0))
 
 
 def macros_for_day(tdee: float, day_type: str, protein_g: int = None) -> dict:
@@ -176,13 +193,12 @@ def _classify_strength(avg_hr: float, moving_time_sec: int) -> str:
 
 def _classify_cardio(avg_hr: float, moving_time_sec: int) -> str:
     duration_min = moving_time_sec / 60
-    if moving_time_sec >= 5400:
+    # 90+ min is a long day unless the heart rate says it was gentle (a slow
+    # hike or e-bike ride at zone 1 doesn't need long-run carbs)
+    if moving_time_sec >= 5400 and not (avg_hr and avg_hr < _hr_zone_floors()[1]):
         return "long"
     if avg_hr:
-        hr_pct = avg_hr / EST_MAX_HR
-        if hr_pct < 0.65:   return "easy"
-        elif hr_pct < 0.75: return "moderate"
-        else:               return "hard"
+        return _hr_effort(avg_hr)
     if duration_min >= 75:  return "moderate"
     elif duration_min >= 30: return "easy"
     else:                   return "rest"
@@ -199,10 +215,10 @@ def classify_day(
     if distance_miles >= 10.0 or moving_time_sec >= 5400:
         return "long"
     if avg_hr:
-        hr_pct = avg_hr / EST_MAX_HR
-        if hr_pct < 0.65:   return "easy"
-        elif hr_pct < 0.75: return "moderate" if distance_miles >= 5.0 else "easy"
-        else:               return "hard"
+        effort = _hr_effort(avg_hr)
+        if effort == "moderate":
+            return "moderate" if distance_miles >= 5.0 else "easy"
+        return effort
     if distance_miles < 5.0:   return "easy"
     elif distance_miles < 8.0: return "moderate"
     else:                      return "hard"

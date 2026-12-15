@@ -44,6 +44,12 @@ CREATE TABLE IF NOT EXISTS recovery_daily (
     spo2_avg          INTEGER,
     updated_at        TEXT
 );
+CREATE TABLE IF NOT EXISTS garmin_daily_calories (
+    date     TEXT PRIMARY KEY,
+    total    INTEGER,
+    active   INTEGER,
+    resting  INTEGER
+);
 CREATE TABLE IF NOT EXISTS garmin_activities (
     activity_id     INTEGER PRIMARY KEY,
     start_local     TEXT,
@@ -89,6 +95,15 @@ def upsert_recovery(conn: sqlite3.Connection, day: str, **fields) -> None:
         f"ON CONFLICT(date) DO UPDATE SET {updates}",
         [day, *fields.values()],
     )
+
+
+def upsert_calories(conn: sqlite3.Connection, rec: dict) -> None:
+    """The watch's measured burn for one day (from the daily summary)."""
+    cal = rec.get("calories") or {}
+    if rec.get("calendarDate") and cal.get("burnedTotal"):
+        conn.execute(
+            "INSERT OR REPLACE INTO garmin_daily_calories (date, total, active, resting) VALUES (?,?,?,?)",
+            (rec["calendarDate"], cal.get("burnedTotal"), cal.get("burnedActive"), cal.get("burnedResting")))
 
 
 def _sleep_score(rec: dict) -> int | None:
@@ -169,14 +184,20 @@ def sync(client: GarminClient, conn: sqlite3.Connection,
         ("sleep", client.sleep, map_sleep, "calendarDate"),
         ("dailies", client.daily_summaries, map_daily, "calendarDate"),
     ):
+        a = start
+        if name == "dailies" and conn.execute(
+                "SELECT COUNT(*) FROM garmin_daily_calories").fetchone()[0] < 14:
+            a = min(start, end - timedelta(days=29))   # one-time calorie backfill (one request)
         try:
-            rows = fetch(start, end)
+            rows = fetch(a, end)
         except Exception as exc:  # one failing service shouldn't stop the rest
             counts[name] = f"error: {exc}"
             continue
         for rec in rows:
             if rec.get(key):
                 upsert_recovery(conn, rec[key], **mapper(rec))
+                if name == "dailies":
+                    upsert_calories(conn, rec)
         counts[name] = len(rows)
         conn.commit()   # per service: don't hold the write lock across the next fetch
 

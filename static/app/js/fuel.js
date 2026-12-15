@@ -60,7 +60,7 @@ function renderDetail(el, d) {
       h("div.card__aside", h("span.pill", { class: `dtype-${type}`, style: { background: "color-mix(in srgb, var(--c) 14%, transparent)", color: "var(--text)" } }, h("span.dot"), SOURCE[d.source] || d.source))),
     h("div.hero-row", { style: { marginBottom: "12px" } },
       h("div.big.num", m.calories.toLocaleString(), h("small", "kcal")),
-      h("span.sub", { style: { fontSize: "13px" } }, `BMR ${d.bmr?.toLocaleString() ?? "—"} · burn ~${d.tdee?.toLocaleString() ?? "—"}`)),
+      h("span.sub", { style: { fontSize: "13px" } }, burnText(d))),
     h("div.stackbar", { style: { height: "12px", marginBottom: "12px" } },
       h("span", { vars: { "--c": "var(--fuel)" }, style: { flex: kcal.c } }), h("span", { vars: { "--c": "var(--heart)" }, style: { flex: kcal.p } }), h("span", { vars: { "--c": "var(--sleep)" }, style: { flex: kcal.f } })),
     h("div.stat-grid.stat-grid--3",
@@ -160,4 +160,12 @@ function mealCard(x) {
     hasMore ? h("details", h("summary", "Ingredients & steps"),
       x.ingredients ? h("ul", x.ingredients.map((i) => h("li", i))) : null,
       x.steps ? h("ol", x.steps.map((s) => h("li", s))) : null) : null);
+}
+
+/** The day's burn: the watch's measured number where it exists, else an estimate. */
+function burnText(d) {
+  const b = d.burn;
+  if (!b || !b.kcal) return `Est. burn ~${d.tdee?.toLocaleString() ?? "—"}`;
+  const n = b.kcal.toLocaleString();
+  return b.kind === "measured" ? `Burned ${n} (Garmin)` : b.kind === "so_far" ? `Burned so far ${n} (Garmin)` : `Est. burn ~${n}`;
 }

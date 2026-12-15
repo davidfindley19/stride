@@ -92,6 +92,101 @@ def _finite(value, default=0.0):
 app = Flask(__name__)
 app.secret_key = _secret_key()
 
+# ── Passcode for other devices on the network ────────────────────────────────
+# With STRIDE_PASSCODE set in .env, a phone/iPad/browser enters it once and
+# stays trusted (a signed cookie, renewed on every visit, kept a year). The Mac
+# itself is never asked. Shortcuts can pass ?key=<passcode> or X-Stride-Key.
+import hmac as _hmac, hashlib as _hashlib, time as _time, html as _html
+from urllib.parse import quote as _quote
+app.config.update(PERMANENT_SESSION_LIFETIME=timedelta(days=365), SESSION_COOKIE_SAMESITE="Lax")
+_OPEN_PREFIXES = ("/static/", "/favicon", "/manifest", "/apple-touch-icon")
+_OPEN_PATHS = {"/unlock", "/api/version"}
+_unlock_fails = {}   # ip -> [failure times]
+
+
+def _passcode():
+    return (_read_env("STRIDE_PASSCODE") or "").strip()
+
+
+def _passcode_tag(code):
+    """What the cookie stores: changing the passcode signs every device out."""
+    key = app.secret_key.encode() if isinstance(app.secret_key, str) else app.secret_key
+    return _hmac.new(key, code.encode(), _hashlib.sha256).hexdigest()[:32]
+
+
+def _is_local():
+    return request.remote_addr in ("127.0.0.1", "::1")
+
+
+@app.before_request
+def _require_passcode():
+    code = _passcode()
+    if not code or _is_local():
+        return None
+    path = request.path
+    if path in _OPEN_PATHS or path.startswith(_OPEN_PREFIXES):
+        return None
+    given = request.args.get("key") or request.headers.get("X-Stride-Key") or ""
+    if given and _hmac.compare_digest(given.strip(), code):
+        return None
+    if session.get("trusted") == _passcode_tag(code):
+        return None
+    if path.startswith("/api/"):
+        return jsonify({"error": "locked", "unlock": "/unlock"}), 401
+    nxt = request.full_path if request.query_string else path
+    return redirect("/unlock?next=" + _quote(nxt))
+
+
+UNLOCK_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes"><title>Stride</title></head>
+<body style="margin:0;padding:48px 20px;background:#0f1115;color:#e9e9ec;font-family:-apple-system,Helvetica,Arial,sans-serif;text-align:center">
+<div style="max-width:320px;margin:0 auto">
+<div style="font-size:28px;font-weight:700;margin-bottom:6px">Stride</div>
+<div style="color:#8c8c93;font-size:15px;margin-bottom:24px">Enter the passcode once on this device.</div>
+<form method="post" action="/unlock">
+<input type="hidden" name="next" value="{next}">
+<input name="passcode" type="password" inputmode="numeric" autocomplete="current-password" autofocus
+ style="width:100%;box-sizing:border-box;font-size:22px;padding:12px;border-radius:12px;border:1px solid #2a2a2e;background:#151517;color:#e9e9ec;text-align:center;letter-spacing:4px">
+<div style="color:#ff6b6b;font-size:14px;min-height:20px;margin:10px 0">{error}</div>
+<button type="submit" style="width:100%;font-size:17px;font-weight:600;padding:12px;border:0;border-radius:12px;background:#fc5200;color:#fff">Unlock</button>
+</form>
+<div style="color:#8c8c93;font-size:12px;margin-top:24px">The passcode is STRIDE_PASSCODE in Stride's .env on the Mac.</div>
+</div></body></html>"""
+
+
+@app.route("/unlock", methods=["GET", "POST"])
+def unlock():
+    code = _passcode()
+    nxt = request.values.get("next") or "/"
+    if not nxt.startswith("/") or nxt.startswith("//"):
+        nxt = "/"
+    if not code or _is_local() or session.get("trusted") == _passcode_tag(code):
+        return redirect(nxt)
+    error = ""
+    if request.method == "POST":
+        ip, now = request.remote_addr, _time.time()
+        fails = [t for t in _unlock_fails.get(ip, []) if now - t < 600]
+        if len(fails) >= 5:
+            error = "Too many tries. Wait 10 minutes."
+        elif _hmac.compare_digest((request.form.get("passcode") or "").strip(), code):
+            _unlock_fails.pop(ip, None)
+            session["trusted"] = _passcode_tag(code)
+            session.permanent = True
+            return redirect(nxt)
+        else:
+            fails.append(now)
+            error = "That's not it. Try again."
+        _unlock_fails[ip] = fails
+    page = UNLOCK_PAGE.format(next=_html.escape(nxt, quote=True), error=_html.escape(error))
+    return page, (401 if error else 200)
+
+
+def _cross_site():
+    """A request another website triggered (modern browsers say so); used to
+    refuse sign-outs that would wipe the stored Strava/Google logins."""
+    return request.headers.get("Sec-Fetch-Site") == "cross-site"
+
 def CLIENT_ID():     return _read_env("STRAVA_CLIENT_ID")
 def CLIENT_SECRET(): return _read_env("STRAVA_CLIENT_SECRET")
 
@@ -749,7 +844,14 @@ def static_files(filename):
 
 @app.route("/logout")
 def logout():
-    _clear_tokens(); session.clear(); return redirect("/")
+    if _cross_site():
+        return redirect("/")
+    trusted = session.get("trusted")
+    _clear_tokens(); session.clear()
+    if trusted:   # signing out of Strava doesn't make this device enter the passcode again
+        session["trusted"] = trusted
+        session.permanent = True
+    return redirect("/")
 
 
 @app.route("/google/login")
@@ -791,6 +893,8 @@ def google_callback():
 
 @app.route("/google/disconnect")
 def google_disconnect():
+    if _cross_site():
+        return redirect("/")
     _clear_tokens(["google_access_token", "google_refresh_token", "google_token_expiry"])
     _cache.pop("runna", None)
     return redirect("/")
@@ -1030,13 +1134,16 @@ def day_fuel_type(entries, is_past, is_today):
 
 
 def _apply_hr_profile():
-    """Point fuel.py's HR-based day classification at the athlete's real max HR."""
+    """Point fuel.py's HR-based day classification at the athlete's real max HR
+    and heart-rate zones from the watch."""
     import fuel
     try:
         from garmin.profile import hr_profile
         from garmin.sync import connect
         conn = connect(STRIDE_DB)
-        fuel.EST_MAX_HR = hr_profile(conn)["max_hr"]
+        prof = hr_profile(conn)
+        fuel.EST_MAX_HR = prof["max_hr"]
+        fuel.HR_FLOORS = prof.get("floors")
         conn.close()
     except Exception:
         log.warning("HR profile unavailable; using max HR %s", fuel.EST_MAX_HR, exc_info=True)
@@ -1099,6 +1206,30 @@ def _winter_plan_entries(d, done_today):
     return out
 
 
+def _garmin_burn(now):
+    """The watch's measured daily burn ({date: row}) and, from the last 30 full
+    days, a typical non-training day (median resting + low-percentile active)
+    to estimate days ahead. ({}, None) without Garmin data."""
+    try:
+        from garmin.sync import connect
+        conn = connect(STRIDE_DB)
+        rows = [dict(r) for r in conn.execute(
+            "SELECT date, total, active, resting FROM garmin_daily_calories WHERE date >= ? ORDER BY date",
+            ((now - timedelta(days=30)).strftime("%Y-%m-%d"),))]
+        conn.close()
+    except Exception:  # noqa: BLE001
+        log.warning("Garmin calories unavailable", exc_info=True)
+        return {}, None
+    today = now.strftime("%Y-%m-%d")
+    full = [r for r in rows if r["date"] < today and r["resting"]]
+    base = None
+    if len(full) >= 7:
+        rest = sorted(r["resting"] for r in full)
+        act = sorted(r["active"] or 0 for r in full)
+        base = rest[len(rest) // 2] + act[len(act) // 4]
+    return {r["date"]: r for r in rows}, base
+
+
 def build_plan_days(with_peloton=True):
     """The 21-day schedule (past 7, today, next 13) shared by Fuel, Meals and Train.
     Each day: merged Strava + Runna entries, a day type, macro targets and
@@ -1112,6 +1243,8 @@ def build_plan_days(with_peloton=True):
     weight_lbs = float(_read_env("ATHLETE_WEIGHT_LBS", "185"))
     runs = fetch_all_runs()
     now = datetime.now()
+    from fuel import EXTRA_BURN
+    burned, burn_base = _garmin_burn(now)
     runna_events, runna_status = _runna_events_cached(now)
     schedule = merge_schedule(runs, runna_events)
 
@@ -1160,7 +1293,16 @@ def build_plan_days(with_peloton=True):
 
         day_plan = plan_day(ds, weight_lbs, day_type, source, run_name, run_miles,
                             activity_type=activity_type, peloton_category=peloton_category)
+        # Burn: the watch's measured number where it exists, else an estimate
+        g = burned.get(ds)
+        if g and offset <= 0:
+            burn = {"kcal": g["total"], "kind": "so_far" if is_today else "measured"}
+        elif burn_base:
+            burn = {"kcal": round(burn_base + EXTRA_BURN.get(day_plan["effective_type"], 0)), "kind": "estimate"}
+        else:
+            burn = {"kcal": day_plan["tdee"], "kind": "estimate"}
         day_plan.update({
+            "burn": burn,
             "is_today": is_today, "is_past": is_past, "is_future": offset > 0,
             "dow": d.strftime("%a"), "display_date": d.strftime("%b %d"),
             "peloton": peloton_rec, "entries": entries,
@@ -1358,12 +1500,16 @@ def api_shoes():
         return jsonify({"ok": True})
 
     else:
-        # GET — return shoes with calculated mileage from Strava
+        # GET — shoes from Strava gear (Garmin Connect syncs gear to Strava), plus
+        # any pairs added by hand on the classic page
         try:
             shoes = _read_json_list(shoes_path)
         except (OSError, ValueError):
             shoes = []
+        for s in shoes:
+            s["source"] = "manual"
         runs = fetch_runs_only()
+        auto = _strava_shoes(fetch_all_runs())
         # Try to match by gear_id from Strava, otherwise sum all runs since added date
         for shoe in shoes:
             gear_id  = shoe.get("gear_id")
@@ -1377,7 +1523,59 @@ def api_shoes():
             shoe["total_miles"] = round(run_miles + shoe.get("start_miles",0), 1)
             shoe["alert_pct"]   = round(shoe["total_miles"] / (shoe.get("alert_miles") or 400) * 100)
             shoe["alert_status"] = "ok" if shoe["alert_pct"] < 80 else ("warning" if shoe["alert_pct"] < 100 else "replace")
-        return jsonify({"shoes": shoes})
+        return jsonify({"shoes": auto + shoes, "source": "strava" if auto else "manual"})
+
+
+_gear_cache = {}   # gear_id -> (fetched_at, dict); Strava gear changes slowly
+GEAR_TTL = 6 * 3600
+
+
+def _strava_gear(gear_id):
+    hit = _gear_cache.get(gear_id)
+    if hit and (datetime.now() - hit[0]).total_seconds() < GEAR_TTL:
+        return hit[1]
+    try:
+        r = http_get(f"{STRAVA_API_BASE}/gear/{gear_id}", headers=get_headers(), timeout=15)
+        data = r.json() if r.status_code == 200 else None
+    except (requests.RequestException, ValueError):
+        data = None
+    if data is None and hit:
+        return hit[1]          # keep showing the last good answer
+    _gear_cache[gear_id] = (datetime.now(), data)
+    return data
+
+
+def _strava_shoes(activities):
+    """Shoes worn on Strava activities, with Strava's own total distance (which
+    includes any starting miles set in Garmin Connect or Strava)."""
+    alert = int(_read_env("STRIDE_SHOE_ALERT_MILES") or 400)
+    used = defaultdict(list)
+    for a in activities:
+        g = a.get("gear_id")
+        if g and str(g).startswith("g"):        # g… = shoes, b… = bikes
+            used[g].append(a)
+    since = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d")
+    out = []
+    for gid, acts in used.items():
+        gear = _strava_gear(gid)
+        if not gear:
+            continue
+        total = m_to_mi(gear.get("distance") or 0)
+        pct = round(total / alert * 100) if alert else 0
+        out.append({
+            "id": gid, "name": gear.get("name") or gear.get("model_name") or "Shoe",
+            "brand": gear.get("brand_name"), "model": gear.get("model_name"),
+            "retired": bool(gear.get("retired")), "primary": bool(gear.get("primary")),
+            "total_miles": round(total, 1), "alert_miles": alert, "alert_pct": pct,
+            "alert_status": "ok" if pct < 80 else ("warning" if pct < 100 else "replace"),
+            "activities": len(acts),
+            "last_used": max(a.get("start_date_local", "")[:10] for a in acts),
+            "miles_30d": round(sum(m_to_mi(a.get("distance") or 0) for a in acts
+                                   if a.get("start_date_local", "") >= since), 1),
+            "source": "strava",
+        })
+    active = sorted([s for s in out if not s["retired"]], key=lambda s: s["last_used"], reverse=True)
+    return active + [s for s in out if s["retired"]]
 
 
 @app.route("/api/hr/zones")
@@ -3248,7 +3446,7 @@ def display_page():
 
 @app.route("/display/lite")
 def display_lite():
-    """Plain HTML for very old iPads (iOS 5-10): no JavaScript, refreshes itself."""
+    """Plain HTML for very old iPads (iOS 5-10): refreshes itself (tiny ES3 script)."""
     import display
     try:
         return display.render_lite(_display_payload())

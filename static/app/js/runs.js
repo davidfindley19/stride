@@ -249,39 +249,29 @@ function renderHeat(el, p) {
 async function renderShoes(el) {
   let s;
   try { s = await api("/api/shoes", { fresh: true }); } catch (e) { return body(el, errorState(e)); }
-  const name = h("input.input", { type: "text", placeholder: "e.g. Pegasus 41", "aria-label": "Shoe name" });
-  const start = h("input.input", { type: "number", min: "0", value: "0", "aria-label": "Starting miles" });
-  const alertMi = h("input.input", { type: "number", min: "50", value: "400", "aria-label": "Replace at (miles)" });
-  const err = h("p.err", { role: "alert" });
-  const add = async () => {
-    if (!name.value.trim()) { err.textContent = "Give the shoe a name."; return; }
-    try { await api("/api/shoes", { method: "POST", body: { name: name.value.trim(), start_miles: +start.value || 0, alert_miles: +alertMi.value || 400 } }); toast("Shoe added"); renderShoes(el); }
-    catch (e) { err.textContent = (e && e.error) || "Couldn't add the shoe."; }
+  const shoes = s.shoes || [];
+  const row = (x) => {
+    const pct = Math.min(100, x.alert_pct || 0);
+    const c = x.alert_status === "replace" ? "var(--bad)" : x.alert_status === "warning" ? "var(--warn)" : "var(--good)";
+    const meta = x.source === "strava"
+      ? [x.activities ? `${x.activities} ${x.activities === 1 ? "activity" : "activities"}` : null,
+         x.last_used ? `last ${fmtDate(x.last_used, { month: "short", day: "numeric" })}` : null,
+         x.miles_30d ? `${x.miles_30d} mi this month` : null].filter(Boolean).join(" · ")
+      : (x.added ? `since ${fmtDate(x.added, { month: "short", year: "numeric" })}` : "");
+    return h("div", { style: { padding: "10px 0", borderTop: "1px solid var(--hair)", opacity: x.retired ? 0.6 : null } },
+      h("div", { style: { display: "flex", alignItems: "baseline", gap: "8px", flexWrap: "wrap" } },
+        h("b", x.name), x.primary ? h("span.tag", "Default") : null,
+        h("span.num", { style: { marginLeft: "auto", fontWeight: 700 } }, `${Math.round(x.total_miles)} / ${x.alert_miles} mi`)),
+      meta ? h("div.sub", { style: { fontSize: "12px", marginTop: "2px" } }, meta) : null,
+      x.retired ? null : h("div.macro__bar", { style: { marginTop: "6px" } }, h("span", { style: { width: pct + "%" }, vars: { "--c": c } })),
+      !x.retired && x.alert_status !== "ok" ? h("div", { style: { fontSize: "12px", color: c, marginTop: "4px", fontWeight: 600 } }, x.alert_status === "replace" ? "Time to replace these" : "Getting close to replacement") : null);
   };
-  const del = async (shoe) => {
-    if (!confirm(`Remove ${shoe.name}?`)) return;
-    try { await api(`/api/shoes?id=${encodeURIComponent(shoe.id)}`, { method: "DELETE" }); renderShoes(el); } catch (e) { toast("Couldn't remove it"); }
-  };
-  const form = h("details", { open: !(s.shoes || []).length },
-    h("summary.link-btn", { style: { cursor: "pointer" } }, icon("plus"), "Add a pair"),
-    h("div", { style: { marginTop: "10px", display: "grid", gap: "8px" } },
-      h("label.field", "Name", name),
-      h("div.form-row", h("label.field", "Miles already on them", start), h("label.field", "Replace at", alertMi)),
-      h("button.btn", { type: "button", onclick: add }, "Add shoe"), err));
+  const active = shoes.filter((x) => !x.retired), retired = shoes.filter((x) => x.retired);
   body(el,
-    (s.shoes || []).length ? h("div.list", s.shoes.map((x) => {
-      const pct = Math.min(100, x.alert_pct || 0);
-      const c = x.alert_status === "replace" ? "var(--bad)" : x.alert_status === "warning" ? "var(--warn)" : "var(--good)";
-      return h("div", { style: { padding: "10px 0", borderTop: "1px solid var(--hair)" } },
-        h("div", { style: { display: "flex", alignItems: "baseline", gap: "8px" } },
-          h("b", x.name), h("span.sub", { style: { fontSize: "12px" } }, `since ${fmtDate(x.added, { month: "short", year: "numeric" })}`),
-          h("span.num", { style: { marginLeft: "auto", fontWeight: 700 } }, `${Math.round(x.total_miles)} / ${x.alert_miles} mi`),
-          h("button.info-btn", { type: "button", "aria-label": `Remove ${x.name}`, onclick: () => del(x) }, icon("x"))),
-        h("div.macro__bar", { style: { marginTop: "6px" } }, h("span", { style: { width: pct + "%" }, vars: { "--c": c } })),
-        x.alert_status !== "ok" ? h("div", { style: { fontSize: "12px", color: c, marginTop: "4px", fontWeight: 600 } }, x.alert_status === "replace" ? "Time to replace these" : "Getting close to replacement") : null);
-    })) : h("p.sub", { style: { margin: "0 0 8px" } }, "Track mileage on your shoes so you know when to replace them."),
-    h("p.chart-note", { style: { margin: "6px 0 10px" } }, "Every run since a shoe was added counts toward it."),
-    form);
+    active.length ? h("div.list", active.map(row))
+      : h("p.sub", { style: { margin: "0 0 8px" } }, "Add your shoes under Gear in Garmin Connect (or in Strava) and they show up here with their mileage."),
+    retired.length ? h("details", { style: { marginTop: "8px" } }, h("summary.link-btn", { style: { cursor: "pointer" } }, `Retired (${retired.length})`), h("div.list", retired.map(row))) : null,
+    h("p.chart-note", { style: { margin: "6px 0 0" } }, "Mileage comes from Strava, which gets your gear from Garmin Connect. Set the shoe on a run there and it counts here."));
 }
 
 // ── Race ─────────────────────────────────────────────────────────────────

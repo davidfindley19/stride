@@ -41,9 +41,12 @@ def test_lite_is_plain_html(tmp_path):
     d = display.display_data(str(tmp_path / "s.db"), ai=False)
     d["brief"] = {"text": "Ride easy <today>.\nBecause & reasons.", "source": "ai"}
     page = display.render_lite(d, now=datetime(2026, 11, 13, 9, 30))
-    assert "<script" not in page.lower()
+    # Only the tiny ES3 reload probe: nothing old Safari can't parse
+    scripts = re.findall(r"<script>(.*?)</script>", page, re.S)
+    assert len(scripts) == 1 and "XMLHttpRequest" in scripts[0]
+    assert not re.search(r"=>|\blet\b|\bconst\b|`|\bclass\b|\bfetch\(", scripts[0])
     assert not re.search(r"display\s*:\s*(flex|grid)|var\(--|\bgap\s*:", page)
-    assert 'http-equiv="refresh"' in page and "&lt;today&gt;" in page      # escaped
+    assert 'http-equiv="refresh"' in page and "&lt;today&gt;" in page      # escaped (noscript fallback)
     night = display.render_lite(d, now=datetime(2026, 11, 13, 22, 30))
     assert "background:#000" in night
 

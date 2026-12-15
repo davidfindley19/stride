@@ -139,7 +139,8 @@ def _e(v):
 
 
 def render_lite(d: dict, now: datetime | None = None) -> str:
-    """Plain HTML for iOS 5-era Safari: tables, no CSS variables/flex/grid, no JS."""
+    """Plain HTML for iOS 5-era Safari: tables, no CSS variables/flex/grid, and
+    only a tiny ES3 script that reloads once the server answers."""
     now = now or datetime.now()
     night = now.hour >= 21 or now.hour < 6
     bg, card, text, sub, line = (("#000", "#151517", "#e9e9ec", "#8c8c93", "#2a2a2e") if night
@@ -206,7 +207,24 @@ def render_lite(d: dict, now: datetime | None = None) -> str:
 
     return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8">
-<meta http-equiv="refresh" content="300">
+<noscript><meta http-equiv="refresh" content="300"></noscript>
+<script>
+/* ES3 only (iOS 5+). Reload every 5 min, but only once the server answers:
+   a reload while Stride or Wi-Fi is down leaves Safari on an error page that
+   never retries, which is what the plain meta refresh used to risk. */
+(function () {{
+  function probe() {{
+    var x = new XMLHttpRequest();
+    x.onreadystatechange = function () {{
+      if (x.readyState !== 4) return;
+      if (x.status === 200) {{ location.reload(); }} else {{ setTimeout(probe, 60000); }}
+    }};
+    try {{ x.open("GET", "/api/version?t=" + new Date().getTime(), true); x.send(null); }}
+    catch (e) {{ setTimeout(probe, 60000); }}
+  }}
+  setTimeout(probe, 300000);
+}})();
+</script>
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
