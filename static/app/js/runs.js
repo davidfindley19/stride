@@ -10,6 +10,7 @@ import { runRow } from "./today.js";
 import { openRun } from "./run-detail.js";
 import { renderPredictions, addRacePrediction } from "./predict.js";
 import { renderEasyCheck } from "./easy-check.js";
+import { mountYear } from "./year.js";
 
 let feed = null;
 const state = { type: "all", week: null, shown: 20 };
@@ -27,6 +28,7 @@ export async function mount(root) {
   const race = card("Race", { icon: "flag", cls: "span-6" }, skeleton(3));
   const review = card("12-week review", { icon: "sparkles", color: "var(--ready)", info: "review", cls: "span-12" });
   clear(root, summary, miles, bests, predictions, pace, eff, list, heat, shoes, race, review);
+  mountYear(root, summary);
 
   try {
     feed = await api("/api/runs", { ttl: 300000 });

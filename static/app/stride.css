@@ -494,6 +494,47 @@ table.data tr.is-link:hover td { background: var(--inset); }
 .banner p { margin: 0; font-weight: 600; }
 .banner__actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
+/* ── Month calendar (Train) ───────────────────────────────────────────── */
+.mcal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.mcal__dow { font-size: 11px; font-weight: 650; color: var(--sub); text-transform: uppercase; letter-spacing: .03em; text-align: center; }
+.mday {
+  border: 0; border-radius: 12px; background: var(--inset); min-width: 0; min-height: 56px; padding: 7px 2px 8px;
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+}
+.mday:hover { background: var(--inset-2); }
+.mday.is-out { background: transparent; color: var(--faint); }
+.mday.is-out .mark { opacity: .5; }
+.mday.is-today { box-shadow: inset 0 0 0 2px var(--accent); }
+.mday__num { font-family: var(--font-num); font-size: 14px; font-weight: 700; line-height: 1; }
+.mday__marks { display: flex; flex-wrap: wrap; justify-content: center; gap: 3px; max-width: 34px; }
+.mday__items { display: none; }
+@media (min-width: 900px) {
+  .mcal { gap: 6px; }
+  .mday { min-height: 92px; align-items: stretch; padding: 8px; text-align: left; }
+  .mday__marks { display: none; }
+  .mday__items { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .mitem { display: flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--sub); min-width: 0; }
+  .mitem > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .mitem .mark { width: 8px; height: 8px; flex: none; }
+}
+
+/* ── Year in review (Runs) ────────────────────────────────────────────── */
+.ybars { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; align-items: end; height: 56px; }
+.ybars span { display: block; border-radius: 3px 3px 1px 1px; background: color-mix(in srgb, var(--s-run) 55%, var(--inset-2)); }
+.ybars span.is-best { background: var(--s-run); }
+.ybars span.is-future { background: var(--inset-2); }
+.ybars__labels { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 4px; margin-top: 4px; font-size: 10.5px; color: var(--sub); text-align: center; }
+.yfacts { display: flex; flex-direction: column; }
+.yfact {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 8px 0; font-size: 13.5px;
+  border: 0; border-top: 1px solid var(--hair); background: none; width: 100%; text-align: left;
+}
+.yfact:first-child { border-top: 0; }
+.yfact b { text-align: right; font-weight: 650; }
+button.yfact b { color: var(--info); }
+/* The Siri & Shortcuts guide lists a long URL; let it wrap on a phone */
+.prose li, .guide-item li { overflow-wrap: break-word; }
+
 /* ── Fuel strip ───────────────────────────────────────────────────────── */
 .fstrip { display: flex; gap: 6px; overflow-x: auto; scroll-snap-type: x proximity; padding: 2px 2px 6px; scrollbar-width: thin; }
 .fday {

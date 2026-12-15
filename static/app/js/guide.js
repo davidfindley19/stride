@@ -192,6 +192,30 @@ export const GUIDE = {
       ["Z1 warm-up: very easy.", "Z2 easy: conversational, where most training should be.", "Z3 aerobic: steady and comfortably hard.", "Z4 threshold: hard and sustainable for about an hour.", "Z5 max: short, all-out efforts."],
     ],
   },
+  calendar: {
+    title: "Calendar",
+    body: [
+      "A month at a glance, Monday to Sunday. A filled dot is a session you did (from Strava or Garmin), a ring is still planned, and a red ring is a planned session that was missed. Colours are sports.",
+      "Tap a day to see its sessions. From today on, you can change a day from there, the same as on the plan.",
+    ],
+  },
+  yearreview: {
+    title: "Year in review",
+    body: [
+      "A calendar year across every sport: Strava, plus Garmin sessions that never reached Strava. A workout in both counts once. Walks aren't counted.",
+      ["Fastest pace: your quickest average pace on a run of 5K or longer.", "Best week: Monday to Sunday, by run miles.", "Active days and streaks count any training, not just runs."],
+      "This year is compared with the same point last year. Pick a year to look back as far as 2016.",
+    ],
+  },
+  siri: {
+    title: "Siri & Shortcuts",
+    body: [
+      "Ask Siri about today, or add it to a Shortcuts widget. Stride answers in a few short lines: readiness, last night's sleep, today's sessions, tomorrow's key session and today's fuel.",
+      ["Open Shortcuts and make a new shortcut.", "Add Get Contents of URL with this address:", `${location.origin}/api/today.txt?key=YOUR_PASSCODE`,
+        "Add Speak Text to hear it, or Show Result to read it.", "Name it “Stride today”, then say “Hey Siri, Stride today”."],
+      "Replace YOUR_PASSCODE with your Stride passcode. For your own shortcuts, /api/today.json has the same data as JSON.",
+    ],
+  },
   review: {
     title: "12-week review",
     body: ["Claude reads 12 weeks of your runs, load, recovery and plan, then writes what's working, what isn't and what to change. It costs one API call, so it only runs when you ask."],
@@ -201,7 +225,8 @@ export const GUIDE = {
 export const GUIDE_ORDER = [
   ["Today", ["readiness", "strain", "sleep", "coach", "vitals", "week", "weather", "bedtime"]],
   ["Recovery", ["hrv", "rhr", "bodybattery", "fitnessage"]],
-  ["Training", ["plan", "load", "volume", "intensity", "fitness", "zones"]],
-  ["Running", ["mileage", "easypace", "efficiency", "bests", "predictions", "runtypes", "streak", "heatmap"]],
+  ["Training", ["plan", "calendar", "load", "volume", "intensity", "fitness", "zones"]],
+  ["Running", ["mileage", "easypace", "efficiency", "bests", "predictions", "runtypes", "streak", "heatmap", "yearreview"]],
   ["Fuel", ["fuel", "weight"]],
+  ["Shortcuts", ["siri"]],
 ];
