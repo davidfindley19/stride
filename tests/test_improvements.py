@@ -119,3 +119,28 @@ def test_siri_reads_distances_as_words():
     import siri
     assert siri._spoken("3.5mi Easy Run, 37 min. 400s into 200s, 3.4 mi. 5km") == \
         "3.5 miles Easy Run, 37 min. 400s into 200s, 3.4 miles. 5 kilometres"
+
+
+def test_wrong_keys_are_rate_limited_too(app_client, monkeypatch):
+    stride, c = app_client
+    _unlocked(stride)
+    monkeypatch.setenv("STRIDE_PASSCODE", "246810")
+    stride._unlock_fails.clear()
+    for guess in ("1", "2", "3", "4", "é"):                      # non-ASCII guess must not 500
+        assert c.get(f"/api/race/plan?key={guess}", environ_base=LAN).status_code == 401
+    assert c.get("/api/race/plan?key=246810", environ_base=LAN).status_code == 401   # locked out now
+    other = {"REMOTE_ADDR": "192.168.50.21"}
+    assert c.get("/api/race/plan?key=246810", environ_base=other).status_code == 200  # others unaffected
+    stride._unlock_fails.clear()
+    for i in range(30):                                          # guessing from many addresses
+        c.get("/api/race/plan?key=0", environ_base={"REMOTE_ADDR": f"10.0.0.{i}"})
+    assert c.get("/api/race/plan?key=246810", environ_base=other).status_code == 401
+    stride._unlock_fails.clear()
+
+
+def test_unlock_next_cannot_leave_the_site(app_client, monkeypatch):
+    stride, c = app_client
+    monkeypatch.setenv("STRIDE_PASSCODE", "246810")
+    stride._unlock_fails.clear()
+    r = c.post("/unlock", data={"passcode": "246810", "next": "/\\evil.example"}, environ_base=LAN)
+    assert r.status_code == 302 and r.headers["Location"] in ("/", "http://localhost/")

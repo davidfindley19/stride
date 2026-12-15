@@ -114,6 +114,32 @@ app.config.update(PERMANENT_SESSION_LIFETIME=timedelta(days=365), SESSION_COOKIE
 _OPEN_PREFIXES = ("/static/", "/favicon", "/manifest", "/apple-touch-icon")
 _OPEN_PATHS = {"/unlock", "/api/version"}
 _unlock_fails = {}   # ip -> [failure times]
+_fails_lock = threading.Lock()
+FAIL_WINDOW, FAILS_PER_IP, FAILS_TOTAL = 600, 5, 30   # wrong passcodes / keys per 10 minutes
+
+
+def _same_code(given, code):
+    """Constant-time compare (bytes, so a non-ASCII guess can't raise)."""
+    return _hmac.compare_digest((given or "").strip().encode(), code.encode())
+
+
+def _locked_out(ip):
+    """Too many wrong passcodes from this address, or from everywhere (guessing
+    from many addresses). Trusted devices aren't affected; new ones wait."""
+    now = _time.time()
+    with _fails_lock:
+        recent = {k: [t for t in v if now - t < FAIL_WINDOW] for k, v in _unlock_fails.items()}
+    return len(recent.get(ip, [])) >= FAILS_PER_IP or sum(map(len, recent.values())) >= FAILS_TOTAL
+
+
+def _note_fail(ip):
+    now = _time.time()
+    with _fails_lock:
+        for k in list(_unlock_fails):
+            _unlock_fails[k] = [t for t in _unlock_fails[k] if now - t < FAIL_WINDOW]
+            if not _unlock_fails[k]:
+                del _unlock_fails[k]
+        _unlock_fails.setdefault(ip, []).append(now)
 
 
 def _passcode():
@@ -139,8 +165,10 @@ def _require_passcode():
     if path in _OPEN_PATHS or path.startswith(_OPEN_PREFIXES):
         return None
     given = request.args.get("key") or request.headers.get("X-Stride-Key") or ""
-    if given and _hmac.compare_digest(given.strip(), code):
-        return None
+    if given and not _locked_out(request.remote_addr):
+        if _same_code(given, code):
+            return None
+        _note_fail(request.remote_addr)       # wrong keys count like wrong passcodes
     if session.get("trusted") == _passcode_tag(code):
         return None
     if path.startswith("/api/"):
@@ -171,25 +199,24 @@ UNLOCK_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8">
 def unlock():
     code = _passcode()
     nxt = request.values.get("next") or "/"
-    if not nxt.startswith("/") or nxt.startswith("//"):
+    if not nxt.startswith("/") or nxt.startswith("//") or "\\" in nxt:   # "/\x" is "//x" to browsers
         nxt = "/"
     if not code or _is_local() or session.get("trusted") == _passcode_tag(code):
         return redirect(nxt)
     error = ""
     if request.method == "POST":
-        ip, now = request.remote_addr, _time.time()
-        fails = [t for t in _unlock_fails.get(ip, []) if now - t < 600]
-        if len(fails) >= 5:
+        ip = request.remote_addr
+        if _locked_out(ip):
             error = "Too many tries. Wait 10 minutes."
-        elif _hmac.compare_digest((request.form.get("passcode") or "").strip(), code):
-            _unlock_fails.pop(ip, None)
+        elif _same_code(request.form.get("passcode"), code):
+            with _fails_lock:
+                _unlock_fails.pop(ip, None)
             session["trusted"] = _passcode_tag(code)
             session.permanent = True
             return redirect(nxt)
         else:
-            fails.append(now)
+            _note_fail(ip)
             error = "That's not it. Try again."
-        _unlock_fails[ip] = fails
     page = UNLOCK_PAGE.format(next=_html.escape(nxt, quote=True), error=_html.escape(error))
     return page, (401 if error else 200)
 
