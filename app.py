@@ -886,7 +886,9 @@ def _fetch_runna_events(now, past_days, future_days):
                 # can name a rep length ("Over and Unders 1km")
                 "miles":     _parse_distance_mi("", desc) if done else _parse_distance_mi(title, desc),
                 "completed": done,
+                "description": desc,
             })
+    _record_runna_targets(events, (now + timedelta(days=future_days)).date())
     return events, "ok"
 
 
@@ -3213,6 +3215,71 @@ garmin_routes.EXTRA_PLANNED = _runna_week
 import garmin.plan as _garmin_plan
 _garmin_plan.EXTRA_PLANNED = _runna_week
 garmin_routes.ON_REFRESH = lambda: _cache.pop("runna", None)
+
+
+# ── Feature: race predictions & easy-pace check ──
+# Logic lives in predict.py and runna_targets.py; these are the thin routes.
+def _record_runna_targets(events, until):
+    """Runna deletes a planned workout once it's done, so keep its target paces
+    as they're seen. Called on every successful calendar fetch; never fails it."""
+    try:
+        import runna_targets
+        runna_targets.record(STRIDE_DB, events, datetime.now().date(), until)
+    except Exception:
+        log.warning("Couldn't store Runna targets", exc_info=True)
+
+
+def _goal_race():
+    try:
+        with open(os.path.join(DATA_DIR, "race.json")) as f:
+            race = json.load(f)
+        return race if isinstance(race, dict) and race.get("date") else None
+    except (OSError, ValueError):
+        return None
+
+
+@app.route("/api/race/predictions")
+def api_race_predictions():
+    """Predicted 5K/10K/half/marathon times with their evidence, and the goal race's finish."""
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    try:
+        import predict
+        from garmin.profile import hr_profile
+        from garmin.sync import connect
+        today = datetime.now().date()
+        inputs = cache_get("race_predictions")
+        if inputs is None:
+            conn = connect(STRIDE_DB)
+            try:
+                hard_hr = predict.hard_hr_threshold(hr_profile(conn))
+                rows = predict.load_garmin_rows(conn, today)
+            finally:
+                conn.close()
+            inputs = {"runs": fetch_runs_only(), "rows": rows, "hard_hr": hard_hr}
+            cache_set("race_predictions", inputs)
+        return jsonify(predict.build(inputs["runs"], inputs["rows"], today=today,
+                                     hard_hr=inputs["hard_hr"], race=_goal_race()))
+    except Exception as e:
+        return api_error(e)
+
+
+@app.route("/api/runs/easy-check")
+def api_easy_check():
+    """Easy and long runs against the easy pace limit Runna gave when they were planned."""
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    try:
+        import runna_targets
+        try:
+            _, runna_status = _runna_events_cached(datetime.now())   # files away today's targets
+        except Exception:
+            log.warning("Runna calendar unavailable for the easy-pace check", exc_info=True)
+            runna_status = "error"
+        result = runna_targets.easy_check(runna_targets.load(STRIDE_DB), fetch_runs_only(),
+                                          today=datetime.now().date(), tolerance=RUN_MATCH_TOLERANCE)
+        result["runna_status"] = runna_status
+        return jsonify(result)
+    except Exception as e:
+        return api_error(e)
 
 
 # ── iPad display (glanceable view for a tablet on a stand) ────────────────────

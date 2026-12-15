@@ -113,6 +113,17 @@ export const GUIDE = {
     body: [
       "The median pace of your easy outdoor runs each week. Treadmill runs, workouts, long runs and races are left out, so the trend isn't skewed by what kind of week it was.",
       "If easy pace gets faster at the same effort, your aerobic fitness is improving. Heat, hills and fatigue slow it down, so read the trend over weeks, not single points.",
+      "Runna's easy limit: Runna gives easy and long runs a \"no faster than\" pace. Stride saves it while the run is planned (Runna deletes the plan once you finish), then compares your average pace on the day. More than 5 s/mi faster counts as too fast. Workouts, and long runs with faster sections, aren't checked.",
+    ],
+  },
+  predictions: {
+    title: "Race predictions",
+    body: [
+      "What you could run today if you raced all-out, from your last 12 weeks of outdoor runs: whole runs and races from Strava, plus the fastest 1 km, mile and 5 km Garmin found inside each run.",
+      "Each effort is scaled to the race distance with Riegel's formula (time × distance ratio^1.06). To stay conservative:",
+      ["Efforts under 3 km scale with a steeper 1.08: a fast kilometre says little about lasting a half marathon.", "Older efforts count a little less (0.25% slower per week).", "The prediction comes from your best effort of 3 km or more. Faster short splits pull it at most a third of the way, and not at all after a race or a recent hard run."],
+      "High confidence means a race or hard run at a similar distance in the last 6 weeks. Low means a big stretch, such as a marathon from a 5K, or only short splits.",
+      "Garmin's VO2 max is a cross-check. Watch estimates usually run fast, so if your runs predict faster than it, confidence drops. Half and marathon times assume you've done the long runs for them.",
     ],
   },
   efficiency: {
@@ -174,6 +185,6 @@ export const GUIDE_ORDER = [
   ["Today", ["readiness", "strain", "sleep", "coach", "vitals", "week"]],
   ["Recovery", ["hrv", "rhr", "bodybattery", "fitnessage"]],
   ["Training", ["plan", "load", "volume", "intensity", "fitness", "zones"]],
-  ["Running", ["mileage", "easypace", "efficiency", "bests", "runtypes", "streak", "heatmap"]],
+  ["Running", ["mileage", "easypace", "efficiency", "bests", "predictions", "runtypes", "streak", "heatmap"]],
   ["Fuel", ["fuel", "weight"]],
 ];
