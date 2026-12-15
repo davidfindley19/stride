@@ -4,35 +4,43 @@ A self-hosted dashboard that pulls together Garmin (recovery, every workout, hea
 Strava (runs, routes, splits), your Runna plan and your nutrition targets, then tells you what to
 do today. Runs on your own machine; your data stays local.
 
-The interface follows the iOS design language: SF system font, system colors, capsule controls,
-a floating glass tab bar, automatic light/dark mode. It can be added to a phone's home screen.
+The interface is a calm, card-based health app: three score rings up top, one colour per
+metric (readiness green, strain orange, sleep violet), plain-language notes, and an ⓘ on every
+card that explains the number. It follows light/dark mode and can be added to a phone's home screen.
 
 ---
 
 ## What it shows
 
-- **Overview**
-  - **Today:** what your plan says for today (or that it's done), with fuel targets
-  - **Readiness:** a 0–100 score from HRV, sleep, resting HR and Body Battery, a go / go easy / rest
-    call, and a short coach brief written by Claude from your data
-  - **This week:** every sport day by day, training time vs last week, plan progress, load, intensity
-  - Run mileage, streaks, best paces, pace trend and recent runs. Tap a run for its map, splits,
-    Garmin training effect and time in heart-rate zones.
+- **Today**: what you need this morning, top to bottom
+  - **Readiness, Strain, Sleep rings.** Readiness is 0–100 from HRV, sleep, resting HR and Body
+    Battery. Strain is your last 7 days of Garmin load as a share of your usual week. Tap any
+    ring for the breakdown.
+  - **Coach:** a short brief written by Claude from your data, with a rules-based fallback
+  - **Today's plan** with status, Runna runs and Peloton suggestions, plus add/skip for key sessions
+    a change pushed off the plan
+  - **Fuel:** today's calories and macros, with before/during/after timing
+  - **Last night:** HRV, resting HR, sleep, Body Battery, respiration, SpO₂ and sleep stress, each
+    shown against your own normal range
+  - **This week** by sport, and your recent runs
 - **Train**
-  - **Winter block:** your weekly plan (Burn, Zwift, runs, Peloton strength) against what you actually
-    did; swaps count, Runna runs slot in, strength days suggest a specific Peloton class. Edit with ✎.
-  - Weekly AI check-in, training load (7-day vs 4-week), weekly minutes by sport
-- **Fuel**
-  - **Fuel plan:** 21-day calorie and macro targets, set from completed workouts, Runna and the winter plan
-  - **Meals:** periodized and 30-day meal plan templates
-- **Stats**
-  - **Performance:** fitness / fatigue / form on Garmin load, rolling pace, aerobic efficiency,
-    pace progression, long runs, activity heatmap, 12-week AI review
-  - **Recovery:** HRV vs your baseline, sleep stages, resting HR, Body Battery, Fitness Age,
-    your heart-rate zones, and plain-language notes on what's changed
-  - **Analytics:** intensity balance (time in zones, by sport), weight, race planner, shoe mileage
+  - The next 7 days of your winter block, editable: tap a day to change it, set the Burn focus,
+    edit the weekly template with ✎, or re-pull Runna with ↻. Plus the weekly check-in.
+  - Training load with the steady zone (80–130% of usual), weekly minutes by sport against
+    the 4-week average, intensity balance (time in zones, by sport), fitness / fatigue / form
+- **Runs**
+  - This week vs the same point last week, month / year / all-time, and a weekly-run streak
+  - Weekly mileage with a 4-week average (tap a week to list its runs)
+  - Bests: last 90 days next to all-time
+  - Easy-pace trend (median easy outdoor pace per week) and aerobic efficiency
+  - Every run typed as easy, workout, long run or race, with a route thumbnail and filters. Tap a run
+    for its map, splits, Garmin training effect and time in heart-rate zones.
+  - Year heatmap, shoe mileage, goal-race planner, and a 12-week review by Claude on request
+- **Health:** HRV against your baseline, resting HR, sleep stages, Body Battery, fitness age,
+  weight (logging also updates fuel targets), your heart-rate zones, and notes on what's changed
+- **Fuel:** 21-day calorie and macro plan (pick any day for its details) and meal plans
 
-The **?** button opens the in-app guide to every metric.
+The **?** button opens the guide to every metric. The previous dashboard is still at `/classic`.
 
 ### iPad display
 
@@ -113,6 +121,10 @@ On a phone, use Share → Add to Home Screen for a full-screen app.
 
 Tests: `.venv/bin/pip install pytest && .venv/bin/python3 -m pytest -q tests`
 
+To run a second copy alongside (for example to try changes), point it at another port and skip
+its Garmin background sync so the two don't sync the same database:
+`STRIDE_PORT=5001 STRIDE_NO_SYNC=1 .venv/bin/python3 app.py`
+
 ---
 
 ## Data and privacy
@@ -131,15 +143,16 @@ Tests: `.venv/bin/pip install pytest && .venv/bin/python3 -m pytest -q tests`
 - **Runna disconnects weekly** — set the Google OAuth consent screen to *In production* (see above).
 - **Port 5000 in use** — on macOS turn off AirPlay Receiver (System Settings → General →
   AirDrop & Handoff), or `lsof -i :5000` then `kill <PID>`.
-- **Numbers look stale** — Settings → Refresh data pulls new Strava activities immediately;
-  the Readiness card's ↻ button syncs Garmin.
+- **Numbers look stale** — Settings → Refresh all data pulls new Strava activities, syncs Garmin
+  and re-pulls Runna; "Sync Garmin" under the rings syncs Garmin only.
 
 ---
 
 ## Files
 
     strava-dashboard/
-    ├── app.py              — Flask app: Strava/Runna routes, page markup
+    ├── app.py              — Flask app: Strava/Runna routes and the JSON API
+    ├── runs.py             — run feed: run types, weekly mileage, bests, easy-pace trend
     ├── display.py          — iPad display (data, lite HTML, page shell)
     ├── strava_store.py     — local Strava activity history (incremental sync)
     ├── fuel.py             — fuel day types and macro targets
@@ -148,10 +161,9 @@ Tests: `.venv/bin/pip install pytest && .venv/bin/python3 -m pytest -q tests`
     │                         winter plan, HR profile, AI brief/digest, routes
     ├── meals.json          — meal plan templates
     ├── static/
-    │   ├── dashboard.js    — data loading, charts, run drawer
-    │   ├── css/            — glass design tokens, legacy component styles,
-    │   │                     readiness, train, and polish (new views) layers
-    │   ├── js/             — shell (nav), readiness, train, athlete (This week, Recovery)
+    │   ├── app/            — the app: index.html, stride.css, js/ (one ES module per
+    │   │                     section, plus core, plan editors, run detail and the guide)
+    │   ├── dashboard.js, css/, js/ — the classic dashboard (/classic)
     │   ├── vendor/         — Chart.js 4.4.0, Leaflet 1.9.4 (served locally)
     │   ├── icons/          — app icons;  manifest.webmanifest — home-screen app
     ├── tests/              — pytest suite

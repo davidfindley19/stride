@@ -1,0 +1,179 @@
+/* Plain-language explanations behind every ⓘ button. Body items are
+   paragraphs; an array is a bullet list. */
+export const GUIDE = {
+  readiness: {
+    title: "Readiness",
+    body: [
+      "A 0–100 score for how ready your body is to train today, built from last night's Garmin data.",
+      ["HRV vs your baseline: 35%", "Sleep score: 25%", "Resting heart rate vs your normal: 20%", "Body Battery at wake-up: 20%"],
+      "70 and up means Go. 50–69 means Go easy: train, but keep it aerobic. Under 50 means Rest or take a very light day.",
+      "If your last 7 days of training load are well above your 4-week average, Go is capped at Go easy, even after a great night.",
+    ],
+  },
+  strain: {
+    title: "Strain",
+    body: [
+      "How hard your last 7 days have been compared with what you're used to. It uses Garmin's training load (EPOC) from every sport, so Burn, Zwift and Peloton count, not just runs.",
+      "The ring shows the 7-day load as a share of your usual week (your 4-week average). 100% means a normal week.",
+      ["Under 80%: Easing off. There's room to add work.", "80–130%: Steady. This is the sweet spot for building fitness.", "Over 130%: Ramping fast. Injury and illness risk climbs, so hold here or back off."],
+    ],
+  },
+  sleep: {
+    title: "Sleep",
+    body: [
+      "Garmin's sleep score (0–100) from duration, stages, restlessness and stress overnight. 80 and up is good; under 60 is poor.",
+      "Under 7 hours most nights slows recovery and blunts training gains, even when the score looks fine.",
+      "Deep sleep does most of the physical repair. REM supports learning and mood. Both drop when you sleep short.",
+    ],
+  },
+  hrv: {
+    title: "Heart-rate variability",
+    body: [
+      "The variation in time between heartbeats overnight, in milliseconds. Higher than your own normal usually means you're recovered. Lower means stress, illness, alcohol, a hard session or poor sleep.",
+      "HRV is personal, so compare it only with yourself. The shaded band is your Garmin baseline. One low night is noise; several days below the band is a signal to ease off.",
+    ],
+  },
+  rhr: {
+    title: "Resting heart rate",
+    body: [
+      "Your lowest heart rate during sleep. It drifts down as aerobic fitness improves.",
+      "A jump of 2 bpm or more above your 30-day average often comes before illness or shows accumulated fatigue.",
+    ],
+  },
+  bodybattery: {
+    title: "Body Battery",
+    body: [
+      "Garmin's 0–100 energy estimate. It charges during sleep and rest and drains with activity and stress.",
+      "Waking above about 75 means you recharged well. Peaks that stay under 60 for several days mean you're starting days drained.",
+    ],
+  },
+  vitals: {
+    title: "Last night's vitals",
+    body: [
+      "Each bar shows your normal range: the middle of your last 30 days, give or take one standard deviation. HRV uses Garmin's own baseline. The dot is last night.",
+      "Inside the band is normal for you. A dot outside it isn't a problem by itself, but several outside on the same day usually means you need recovery.",
+    ],
+  },
+  coach: {
+    title: "Coach brief",
+    body: [
+      "A short note written each morning from your readiness, last night's recovery, your training load and what's planned today. Claude writes it when an Anthropic API key is set; otherwise Stride uses simple rules.",
+      "It's cached for the day and rewritten after a Garmin sync.",
+    ],
+  },
+  week: {
+    title: "This week",
+    body: [
+      "Each day shows its sessions. A filled dot is done, a ring is still planned, and a red ring is missed. Colours are sports: run, Burn, ride, strength and other.",
+      "Training time is everything Garmin recorded this week (walking isn't counted). Easy share is time in heart-rate zones 1–2.",
+    ],
+  },
+  plan: {
+    title: "Your plan",
+    body: [
+      "The winter block template (Burn, Zwift, runs, Peloton strength) merged with Runna runs from your calendar. Tap any day from today on to change it; Stride remembers the change for that date only.",
+      ["✓ Done: you did it.", "⇄ Swapped: you did a different sport that counts for it.", "✕ Missed: it was planned and the day has passed.", "Key sessions are the ones that matter most for the block."],
+      "Burn focus (upper, lower, core, …) lets Stride arrange the next 7 days so you don't stack legs on legs. Runna runs stay where Runna put them.",
+    ],
+  },
+  load: {
+    title: "Training load",
+    body: [
+      "The solid line is your rolling 7-day Garmin load. The shaded band is the steady zone: 80–130% of your 4-week average, where fitness builds without excessive risk.",
+      "Above the band means you're ramping fast. Below it means you're easing off, which is fine for a recovery week.",
+    ],
+  },
+  volume: {
+    title: "Weekly minutes",
+    body: ["Total training time per week, split by sport, from Garmin. Walking isn't counted. Tap or hover a bar to see the breakdown."],
+  },
+  intensity: {
+    title: "Intensity balance",
+    body: [
+      "Time in each heart-rate zone across all sports. Most endurance gains come from lots of easy time, so aim for about 80% in zones 1–2.",
+      "The common mistake is drifting into zone 3 on easy days: hard enough to tire you, not hard enough to add much. Zones come from your Garmin heart-rate settings.",
+    ],
+  },
+  fitness: {
+    title: "Fitness, fatigue and form",
+    body: [
+      ["Fitness: your 42-day weighted training load. It rises slowly with consistent work.", "Fatigue: your 7-day weighted load. It rises fast after hard weeks.", "Form = fitness − fatigue. Positive means fresh; −10 to −30 is normal while building; below −30 means overreaching."],
+      "Before a race, you want fitness high and form slightly positive. That's what a taper does.",
+    ],
+  },
+  mileage: {
+    title: "Weekly mileage",
+    body: [
+      "Miles per week (Monday to Sunday) with your 4-week average as a line. Grow volume gradually: about 10% a week, with an easier week every 3–4.",
+      "Tap a bar to see that week's runs.",
+    ],
+  },
+  easypace: {
+    title: "Easy pace",
+    body: [
+      "The median pace of your easy outdoor runs each week. Treadmill runs, workouts, long runs and races are left out, so the trend isn't skewed by what kind of week it was.",
+      "If easy pace gets faster at the same effort, your aerobic fitness is improving. Heat, hills and fatigue slow it down, so read the trend over weeks, not single points.",
+    ],
+  },
+  efficiency: {
+    title: "Aerobic efficiency",
+    body: ["Speed per heartbeat, averaged over 4-week blocks. Higher means you run faster for the same heart rate, which is the clearest sign aerobic fitness is building."],
+  },
+  bests: {
+    title: "Bests",
+    body: [
+      "Your fastest average pace on any run at least that long, for the last 90 days and all-time. The time is that pace held over the full distance.",
+      "Strava's activity list doesn't include split best-efforts, so these are estimates: a 5K time from a 10K run is conservative.",
+    ],
+  },
+  runtypes: {
+    title: "Run types",
+    body: [
+      "Stride tags every run so you can see the mix. When you set a type in Strava (race, long run, workout), that wins. Otherwise:",
+      ["Long: at least 1.75× your typical run, and never under 5 mi.", "Workout: average heart rate at or above 90% of your threshold heart rate.", "Easy: everything else."],
+      "Strava's default names (\"Afternoon Run\") are replaced with the type.",
+    ],
+  },
+  streak: {
+    title: "Streak",
+    body: ["Consecutive weeks with at least one run. The current week only breaks the streak once it's over."],
+  },
+  heatmap: {
+    title: "Year of running",
+    body: ["Each square is a day. Darker means more miles: under 3, 3–6, 6–10 and 10 or more."],
+  },
+  fitnessage: {
+    title: "Fitness age",
+    body: ["Garmin's estimate of your body's age from VO2 max, resting heart rate, body fat and activity. Achievable is what Garmin thinks you could reach with more vigorous minutes each week."],
+  },
+  fuel: {
+    title: "Fuel targets",
+    body: [
+      "Daily calories and macros sized to the day's training: rest, easy, moderate/hard or long. It uses completed workouts first, then Runna and the winter plan for days ahead.",
+      "Calories start from your resting energy (BMR) and weight, plus the training. Protein stays high every day; carbs move most with training load.",
+    ],
+  },
+  weight: {
+    title: "Weight",
+    body: ["Logging a weight saves it to your history and updates the weight Stride uses for fuel targets. Weigh at the same time of day, ideally on waking, and read the trend rather than single days."],
+  },
+  zones: {
+    title: "Heart-rate zones",
+    body: [
+      "Your zones as set in Garmin Connect, from max heart rate or threshold.",
+      ["Z1 warm-up: very easy.", "Z2 easy: conversational, where most training should be.", "Z3 aerobic: steady and comfortably hard.", "Z4 threshold: hard and sustainable for about an hour.", "Z5 max: short, all-out efforts."],
+    ],
+  },
+  review: {
+    title: "12-week review",
+    body: ["Claude reads 12 weeks of your runs, load, recovery and plan, then writes what's working, what isn't and what to change. It costs one API call, so it only runs when you ask."],
+  },
+};
+
+export const GUIDE_ORDER = [
+  ["Today", ["readiness", "strain", "sleep", "coach", "vitals", "week"]],
+  ["Recovery", ["hrv", "rhr", "bodybattery", "fitnessage"]],
+  ["Training", ["plan", "load", "volume", "intensity", "fitness", "zones"]],
+  ["Running", ["mileage", "easypace", "efficiency", "bests", "runtypes", "streak", "heatmap"]],
+  ["Fuel", ["fuel", "weight"]],
+];

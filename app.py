@@ -178,7 +178,7 @@ def s_to_hms(s):
     s = int(round(s or 0))
     h,m,sec = s//3600,(s%3600)//60,s%60
     return f"{h}h {m}m" if h else f"{m}m {sec}s"
-def ft(m): return round(m * 3.28084)
+def ft(m): return round((m or 0) * 3.28084)  # Strava sends None for treadmill splits
 def get_headers():
     token = _get_token("access_token")
     if not token:
@@ -375,9 +375,12 @@ def compute_stats(runs):
         else: buckets["13+mi"]+=1
     dist_dist = {"labels":list(buckets.keys()),"counts":list(buckets.values())}
 
-    tw = [r for r in runs if r["_dt"] >= now-timedelta(days=now.weekday())]
-    tm = [r for r in runs if r["_dt"] >= now.replace(day=1)]
-    ty = [r for r in runs if r["_dt"] >= now.replace(month=1,day=1)]
+    # _dt is midnight, so compare against midnight: "now" kept the time of day and
+    # dropped runs from earlier in the day on the first day of each period
+    midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    tw = [r for r in runs if r["_dt"] >= midnight-timedelta(days=now.weekday())]
+    tm = [r for r in runs if r["_dt"] >= midnight.replace(day=1)]
+    ty = [r for r in runs if r["_dt"] >= midnight.replace(month=1,day=1)]
     def agg(s): return {"runs":len(s),"miles":round(sum(m_to_mi(r["distance"]) for r in s),1),"time":s_to_hms(sum(r.get("moving_time",0) for r in s))}
 
     pr_dist = max(runs, key=lambda r: r["distance"])
@@ -528,9 +531,19 @@ def process_streams(streams_data):
     }
 
 # ── Routes ────────────────────────────────────────────────────────────────────
+APP_PAGE_PATH = os.path.join(HERE, "static", "app", "index.html")
+
 @app.route("/")
 def index():
+    """The app (static/app/: plain HTML + ES modules over the JSON API)."""
     if not _get_token("access_token"): return _bust(render_template_string(LOGIN_PAGE))
+    with open(APP_PAGE_PATH, encoding="utf-8") as f:
+        return _bust(f.read())
+
+@app.route("/classic")
+def classic():
+    """The previous dashboard, kept while the new app settles in."""
+    if not _get_token("access_token"): return redirect("/")
     return _bust(render_template_string(DASHBOARD_PAGE))
 
 @app.route("/login")
@@ -565,6 +578,26 @@ def api_stats():
     stats["athlete"] = _json_mod.loads(_get_token("athlete", "{}") or "{}")
     cache_set(cache_key, stats)
     return jsonify(stats)
+
+@app.route("/api/runs")
+def api_runs():
+    """Every run, typed, plus weekly mileage, streak, bests and easy-pace trend (runs.py)."""
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    cached = cache_get("runs_feed")
+    if cached:
+        return jsonify(cached)
+    try:
+        import runs as runs_mod
+        from garmin.profile import hr_profile
+        from garmin.sync import connect
+        gconn = connect(STRIDE_DB)
+        lthr = hr_profile(gconn).get("lthr")
+        gconn.close()
+        feed = runs_mod.build_feed(fetch_runs_only(), lthr=lthr)
+        cache_set("runs_feed", feed)
+        return jsonify(feed)
+    except Exception as e:
+        return api_error(e)
 
 @app.route("/api/cache/clear", methods=["POST"])
 def api_cache_clear():
@@ -1335,7 +1368,8 @@ def api_race_plan():
         "phases":     phases,
         "dist_miles": dist_miles,
         "fuel_note":  fuel_note,
-        "current_phase": next((p for p in reversed(phases) if p["weeks"] > 0), phases[-1]) if phases else None,
+        # Phases run forward from today (Base → Build → Taper), so you're in the first one with weeks left
+        "current_phase": next((p for p in phases if p["weeks"] > 0), phases[-1]) if phases else None,
     })
 
 
@@ -3089,7 +3123,10 @@ def display_lite():
 
 
 if __name__ == "__main__":
-    start_background_sync()
+    # STRIDE_NO_SYNC=1 skips the Garmin background sync, for a second copy (e.g. a
+    # test server on another port) sharing the same database
+    if not _read_env("STRIDE_NO_SYNC"):
+        start_background_sync()
     if not CLIENT_ID() or not CLIENT_SECRET():
         print("\n⚠️  Set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET in .env\n")
-    app.run(debug=False, host="0.0.0.0", port=5000)
+    app.run(debug=False, host="0.0.0.0", port=int(_read_env("STRIDE_PORT") or 5000))

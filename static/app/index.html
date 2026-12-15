@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F4F4F6" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Stride">
+<title>Stride</title>
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/icons/icon-32.png">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/vendor/leaflet-1.9.4/leaflet.css">
+<link rel="stylesheet" href="/static/app/stride.css">
+<script>
+  // Apply the saved theme before first paint (no flash)
+  // ?theme=light|dark overrides for this page view (handy for a wall display)
+  try {
+    var q = /[?&]theme=(light|dark)/.exec(location.search);
+    var t = q ? q[1] : localStorage.getItem("stride.theme");
+    if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  } catch (e) {}
+</script>
+</head>
+<body data-build="__STRIDE_BUILD__">
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <div class="topbar__inner">
+    <div class="topbar__title">
+      <span class="topbar__date" id="topDate"></span>
+      <h1 id="topTitle">Today</h1>
+    </div>
+    <nav class="tabs" aria-label="Sections">
+      <a href="#today"  data-tab="today">Today</a>
+      <a href="#train"  data-tab="train">Train</a>
+      <a href="#runs"   data-tab="runs">Runs</a>
+      <a href="#health" data-tab="health">Health</a>
+      <a href="#fuel"   data-tab="fuel">Fuel</a>
+    </nav>
+    <div class="topbar__actions">
+      <button class="icon-btn" id="btnGuide" type="button" aria-label="How Stride works"></button>
+      <button class="icon-btn" id="btnSettings" type="button" aria-label="Settings"></button>
+    </div>
+  </div>
+</header>
+
+<main id="main" tabindex="-1">
+  <section class="view" id="view-today"  data-view="today"  aria-label="Today"></section>
+  <section class="view" id="view-train"  data-view="train"  aria-label="Train" hidden></section>
+  <section class="view" id="view-runs"   data-view="runs"   aria-label="Runs" hidden></section>
+  <section class="view" id="view-health" data-view="health" aria-label="Health" hidden></section>
+  <section class="view" id="view-fuel"   data-view="fuel"   aria-label="Fuel" hidden></section>
+</main>
+
+<nav class="tabbar" aria-label="Sections">
+  <a href="#today"  data-tab="today"><span class="tabbar__icon" data-icon="home"></span>Today</a>
+  <a href="#train"  data-tab="train"><span class="tabbar__icon" data-icon="calendar"></span>Train</a>
+  <a href="#runs"   data-tab="runs"><span class="tabbar__icon" data-icon="run"></span>Runs</a>
+  <a href="#health" data-tab="health"><span class="tabbar__icon" data-icon="heart"></span>Health</a>
+  <a href="#fuel"   data-tab="fuel"><span class="tabbar__icon" data-icon="fuel"></span>Fuel</a>
+</nav>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+<script src="/static/vendor/chart-4.4.0.umd.min.js"></script>
+<script src="/static/vendor/leaflet-1.9.4/leaflet.js"></script>
+<script type="module" src="/static/app/js/main.js"></script>
+</body>
+</html>

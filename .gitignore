@@ -27,7 +27,7 @@ stride.db-wal
 stride.db-shm
 .garmin_token.json
 .flask_secret
-.venv/
+.venv
 winter_plan.json
 weight_log.json
 shoes.json
