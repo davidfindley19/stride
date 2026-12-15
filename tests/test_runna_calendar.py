@@ -87,3 +87,27 @@ def test_matched_echo_marks_strava_run_completed(app_client):
         merged = stride.merge_schedule([run], [echo])
     (e,) = merged[ds]
     assert e["status"] == "completed" and e["source"] == "strava"
+
+
+def test_open_day_peloton_sees_plan_and_ignores_walks(app_client, monkeypatch):
+    """A short walk doesn't fill an open day, and the Peloton pick looks ahead
+    at winter-plan sessions (not just Strava/Runna)."""
+    stride, _ = app_client
+    from garmin import plan as gplan
+    today = datetime.now()
+    tomorrow = today + timedelta(days=1)
+    week = {d: [] for d in gplan.DAYS}
+    week[gplan.DAYS[tomorrow.weekday()]] = [{"sport": "burn", "title": "Burn Boot Camp", "minutes": 45}]
+    gplan.save_plan({"start": "2000-01-01", "end": "2999-01-01", "week": week})
+    walk = {"id": 1, "type": "Walk", "name": "Dog walk", "distance": 1600, "moving_time": 1200,
+            "start_date_local": today.strftime("%Y-%m-%dT08:00:00Z")}
+    monkeypatch.setattr(stride, "fetch_all_runs", lambda: [walk])
+    monkeypatch.setattr(stride, "fetch_runna_events", lambda now, **k: ([], "ok"))
+    stride._cache.clear()
+    with stride.app.test_request_context():
+        days, _, _ = stride.build_plan_days(with_peloton=True)
+    t = next(d for d in days if d["is_today"])
+    assert t["source"] == "rest" and t["peloton"]
+    # Burn tomorrow: not the "2+ days of buffer, do legs" pick
+    assert t["peloton"]["category"] != "legs"
+    assert all(d["peloton"] is None for d in days if d["is_past"])

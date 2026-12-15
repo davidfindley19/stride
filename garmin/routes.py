@@ -163,12 +163,12 @@ def _peloton_suggestion(day: date, next_day_sessions: list, target: str | None =
     except ImportError:
         return None
     key_next = any(s.get("key") and s.get("sport") in ("run", "ride") for s in next_day_sessions)
+    # "pull" classes are the upper-body ones; the "push" Density classes are
+    # full body (squats, deadlifts), so they can't stand in for upper body
     if target == "upper":
-        cat = "pull" if day.isocalendar()[1] % 2 else "push"
-        reason = "Upper body: Burn isn't covering it this week"
+        cat, reason = "pull", "Upper body: Burn isn't covering it this week"
     elif key_next:
-        cat = "pull" if day.isocalendar()[1] % 2 else "push"
-        reason = "Upper body: a key session is tomorrow, so the legs stay fresh"
+        cat, reason = "pull", "Upper body: a key session is tomorrow, so the legs stay fresh"
     else:
         cat, reason = "runners", "Strength for Runners: room to work the legs today"
     return _pick(cat, reason, seed=day.toordinal())

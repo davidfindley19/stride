@@ -89,6 +89,7 @@ STRENGTH_TYPES = {
     "WeightTraining", "Crossfit", "Workout",
     "HighIntensityIntervalTraining", "CircuitTraining",
     "MartialArts",
+    "Burn", "Strength",   # winter-plan session labels (app.PLAN_SPORT_LABEL)
 }
 
 LOW_INTENSITY_TYPES = {
@@ -207,50 +208,66 @@ def classify_day(
     else:                      return "hard"
 
 
+_RUNNA_HARD = ("tempo", "interval", "fartlek", "hill repeat", "hills", "speed", "track", "threshold")
+_RUNNA_EASY = ("easy", "recovery", "shakeout", "jog")
+
+
+def _runna_kind(text):
+    """Day type named by workout words in a title or Runna workout type, if any.
+    Hard words beat easy ones ("Fartlek with easy recovery"), but easy words beat
+    "race" ("Pre-race Shakeout", "Easy Run (Race Week)")."""
+    if not text:
+        return None
+    if "long run" in text or "long easy" in text or text.strip().startswith("long"):
+        return "long"
+    if any(k in text for k in _RUNNA_HARD):
+        return "hard"
+    if any(k in text for k in _RUNNA_EASY):
+        return "easy"
+    if re.search(r"\brace\b|time trial", text):
+        return "hard"
+    if any(k in text for k in ("progression", "progressive", "steady", "aerobic")):
+        return "moderate"
+    return None
+
+
 def classify_runna_event(title: str, description: str = "") -> str:
     """Parse a Runna Google Calendar event into a day type.
     Titles like "Over and Unders 1km" don't name the workout type; the first
-    part of the description does ("Tempo • 2.5mi • 20m - 30m")."""
+    part of the description does ("Tempo • 2.5mi • 20m - 30m"), so it wins."""
     if not title:
         return "rest"
     t = title.lower()
     first_line = (description or "").strip().split("\n")[0]
-    kind = first_line.split("•")[0].lower() if "•" in first_line else ""
+    kind = first_line.split("•")[0].lower().strip() if "•" in first_line else ""
 
-    if any(k in t for k in ["rest", "cross training", "cross-training", "off"]):
+    # Whole words only: "Ons and Offs" and "90s rest" between reps are runs
+    if re.search(r"\b(rest day|day off|cross[- ]?training)\b", t) or \
+            re.fullmatch(r"\W*(rest|off)\W*", t) or kind in ("rest", "rest day", "cross training"):
         return "rest"
-    if any(k in t for k in ["long run", "long easy"]):
-        mins = _extract_minutes(title)
-        if mins and mins < 60: return "moderate"
-        return "long"
-    if any(k in f"{t} {kind}" for k in ["tempo", "interval", "intervals", "fartlek",
-                              "hill repeat", "hills", "speed", "track",
-                              "race", "time trial", "threshold"]):
-        return "hard"
-    if any(k in t for k in ["easy", "recovery", "shakeout", "jog"]):
-        km = _extract_km(title)
-        miles = km * 0.621371 if km else 0
-        mins = _extract_minutes(title)
-        if miles >= 10 or (mins and mins >= 90): return "long"
-        return "easy"
-    if any(k in t for k in ["progression", "steady", "aerobic", "general aerobic"]):
-        km = _extract_km(title)
-        miles = km * 0.621371 if km else 0
-        if miles >= 10: return "long"
-        return "moderate"
 
-    km = _extract_km(title)
-    miles = km * 0.621371 if km else 0
-    mins = _extract_minutes(title)
+    miles = _extract_miles(title) or _extract_miles(first_line)
+    mins = 0 if re.search(r"\d\s*x\s*\d", t) else _extract_minutes(title)   # "3 x 10 min" is reps
+    k = _runna_kind(kind) or _runna_kind(t)
+    if k == "long":
+        return "moderate" if not miles and mins and mins < 60 else "long"
+    if k == "hard":
+        return "hard"
+    if k in ("easy", "moderate"):
+        return "long" if miles >= 10 or (mins and mins >= 90) else k
+
     if miles >= 10 or (mins and mins >= 90):    return "long"
     elif miles >= 6 or (mins and mins >= 50):   return "moderate"
-    elif miles > 0 or (mins and mins > 0):      return "easy"
     return "easy"
 
 
-def _extract_km(text: str) -> float:
-    m = re.search(r'(\d+(?:\.\d+)?)\s*km', text, re.IGNORECASE)
-    return float(m.group(1)) if m else 0.0
+def _extract_miles(text: str) -> float:
+    """Largest distance in a title, in miles ("7mi Long Run • 7mi", "10km")."""
+    vals = []
+    for num, unit in re.findall(r"(\d+(?:\.\d+)?)\s*(km|mi|miles?)\b", text or "", re.IGNORECASE):
+        v = float(num)
+        vals.append(v * 0.621371 if unit.lower() == "km" else v)
+    return max(vals) if vals else 0.0
 
 
 def _extract_minutes(text: str) -> int:

@@ -794,6 +794,14 @@ def fetch_runna_events(now, past_days=7, future_days=14):
     Returns (events, status); status is "ok", "not_connected", "no_calendar",
     "auth_expired" (token rejected and could not be refreshed) or "error".
     """
+    try:
+        return _fetch_runna_events(now, past_days, future_days)
+    except requests.RequestException as e:   # offline or Google timing out
+        print(f"[runna] calendar unreachable: {e}", flush=True)
+        return [], "error"
+
+
+def _fetch_runna_events(now, past_days, future_days):
     from fuel import classify_runna_event
     if not _get_token("google_access_token"):
         return [], "not_connected"
@@ -901,10 +909,11 @@ def merge_schedule(strava_acts, runna_events):
                         continue
                 else:
                     diff = 1.0   # no planned distance to compare; match on day + type only
-                pairs.append((diff, pi, ai))
+                # Real plans claim a run before Runna's records of finished ones
+                pairs.append((bool(pl.get("completed")), diff, pi, ai))
         pairs.sort()
         match, used_p, used_a = {}, set(), set()
-        for _, pi, ai in pairs:
+        for _, _, pi, ai in pairs:
             if pi not in used_p and ai not in used_a:
                 match[pi] = ai; used_p.add(pi); used_a.add(ai)
 
@@ -953,8 +962,9 @@ def merge_schedule(strava_acts, runna_events):
 def primary_entry(entries, is_past, is_today):
     """The entry that drives fuel/peloton planning: biggest load that is done or still to come."""
     counted = [e for e in entries
-               if e["status"] in ("completed", "unplanned")
-               or (e["status"] == "planned" and not is_past)]
+               if (e["status"] in ("completed", "unplanned")
+                   or (e["status"] == "planned" and not is_past))
+               and _DAY_RANK.get(e["day_type"], 0) >= 1]
     if not counted:
         return None
     return max(counted, key=lambda e: (_DAY_RANK.get(e["day_type"], 0), e["distance_mi"] or 0))
@@ -1065,37 +1075,51 @@ def build_plan_days(with_peloton=True):
     runna_events, runna_status = _runna_events_cached(now)
     schedule = merge_schedule(runs, runna_events)
 
+    # All entries first, so an open day's Peloton pick can see the days after it
+    entries_by_date = {}
+    for offset in range(-7, 14):
+        d = now + timedelta(days=offset)
+        ds = d.strftime("%Y-%m-%d")
+        entries = list(schedule.get(ds, []))
+        # Winter plan sessions count too, so fuel matches Train. On days Runna
+        # plans a run, Runna owns the running but Zwift/Burn/strength still count.
+        if offset >= 0:
+            # Only real sessions count as done: a warm-up jog or a short stretch
+            # logged as a Workout shouldn't cancel the day's planned session
+            done = {STRAVA_SPORT.get(e.get("activity_type")) for e in entries
+                    if e["source"] == "strava" and _DAY_RANK.get(e["day_type"], 0) >= 1}
+            if any(e["source"] == "runna" for e in entries):
+                done.add("run")
+            entries += _winter_plan_entries(d, done)
+        entries_by_date[ds] = entries
+
     days = []
     for offset in range(-7, 14):
         d = now + timedelta(days=offset)
         ds = d.strftime("%Y-%m-%d")
         is_past, is_today = offset < 0, offset == 0
-        entries = list(schedule.get(ds, []))
-        # Winter plan sessions count too, so fuel matches Train. On days Runna
-        # plans a run, Runna owns the running but Zwift/Burn/strength still count.
-        if not is_past:
-            done = {STRAVA_SPORT.get(e.get("activity_type")) for e in entries if e["source"] == "strava"}
-            if any(e["source"] == "runna" for e in entries):
-                done.add("run")
-            entries += _winter_plan_entries(d, done)
+        entries = entries_by_date[ds]
         pe = primary_entry(entries, is_past, is_today)
         fuel_sessions = []
+        activity_type = None
         if pe:
             day_type, source, run_name = pe["day_type"], pe["source"], pe["title"]
             run_miles = pe["miles"] if pe["source"] == "strava" else 0.0
+            activity_type = pe.get("activity_type")
             combined, fuel_sessions = day_fuel_type(entries, is_past, is_today)
             if combined:
                 day_type = combined
         else:
             day_type, source, run_name, run_miles = "rest", "rest", None, 0.0
 
+        # Suggestions are for days still ahead; a past open day was a rest day
         peloton_rec = peloton_category = None
-        if with_peloton and day_type == "rest" and source == "rest":
-            peloton_rec = _peloton_for_open_day(days, schedule, d, offset)
+        if with_peloton and not is_past and day_type == "rest" and source == "rest":
+            peloton_rec = _peloton_for_open_day(days, entries_by_date, d, offset)
             peloton_category = peloton_rec["category"] if peloton_rec else None
 
         day_plan = plan_day(ds, weight_lbs, day_type, source, run_name, run_miles,
-                            peloton_category=peloton_category)
+                            activity_type=activity_type, peloton_category=peloton_category)
         day_plan.update({
             "is_today": is_today, "is_past": is_past, "is_future": offset > 0,
             "dow": d.strftime("%a"), "display_date": d.strftime("%b %d"),
@@ -1106,9 +1130,10 @@ def build_plan_days(with_peloton=True):
     return days, weight_lbs, runna_status
 
 
-def _peloton_for_open_day(days_so_far, schedule, d, offset):
+def _peloton_for_open_day(days_so_far, entries_by_date, d, offset):
     """Pick a Peloton class for a day with nothing scheduled, based on the
-    previous training day and the next planned one."""
+    previous training day and the next planned one (Runna, Strava or the
+    winter plan)."""
     try:
         from peloton import recommend_workout
         prev_idx = next((i for i in range(len(days_so_far) - 1, -1, -1)
@@ -1117,7 +1142,7 @@ def _peloton_for_open_day(days_so_far, schedule, d, offset):
         days_since = max(1, len(days_so_far) - prev_idx) if prev_idx is not None else 99
         next_type, days_until = "rest", 99
         for look in range(1, 8):
-            fe = primary_entry(schedule.get((d + timedelta(days=look)).strftime("%Y-%m-%d"), []), False, False)
+            fe = primary_entry(entries_by_date.get((d + timedelta(days=look)).strftime("%Y-%m-%d"), []), False, False)
             if fe:
                 next_type, days_until = fe["day_type"], look
                 break
@@ -3096,7 +3121,7 @@ def _runna_week(monday):
     out = {}
     for ev in events:
         d = datetime.strptime(ev["date"], "%Y-%m-%d").date()
-        if not (monday <= d < monday + timedelta(days=7)) or ev["day_type"] == "rest":
+        if not (monday <= d < monday + timedelta(days=7)) or ev["day_type"] == "rest" or ev.get("completed"):
             continue
         minutes = round(ev["miles"] * 10.5) if ev.get("miles") else 45
         out.setdefault(ev["date"], []).append({

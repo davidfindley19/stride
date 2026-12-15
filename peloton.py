@@ -255,7 +255,7 @@ CLASS_LIBRARY = [
         "title":        "5 min Full Body Warm Up",
         "instructor":   "Andy Speer",
         "duration_min": 5,
-        "category":     "stretch",
+        "category":     "warmup",   # not a recovery-day class
         "program":      "Density Training",
         "note":         "Pre-workout warm up",
     },
@@ -264,6 +264,7 @@ CLASS_LIBRARY = [
     # These are well-known standalone classes available in on-demand library
     {
         "id":           "0f9f5a4b20a14f97aad3b8a9e7f6c123",
+        "placeholder":  True,   # made-up ID: no link, search in the app
         "title":        "30 min Upper Body Strength",
         "instructor":   "Ben Alldis",
         "duration_min": 30,
@@ -273,6 +274,7 @@ CLASS_LIBRARY = [
     },
     {
         "id":           "3a8f1b2c9d4e5f6a7b8c9d0e1f2a3b4c",
+        "placeholder":  True,   # made-up ID: no link, search in the app
         "title":        "20 min Lower Body Strength",
         "instructor":   "Rebecca Kennedy",
         "duration_min": 20,
@@ -282,6 +284,7 @@ CLASS_LIBRARY = [
     },
     {
         "id":           "5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f",
+        "placeholder":  True,   # made-up ID: no link, search in the app
         "title":        "30 min Full Body Strength",
         "instructor":   "Jess Sims",
         "duration_min": 30,
@@ -291,6 +294,7 @@ CLASS_LIBRARY = [
     },
     {
         "id":           "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d",
+        "placeholder":  True,   # made-up ID: no link, search in the app
         "title":        "20 min Core Strength",
         "instructor":   "Rebecca Kennedy",
         "duration_min": 20,
@@ -350,7 +354,7 @@ def recommend_workout(
 
     # Two days before long/hard — push is fine
     if next_run_type in ("long", "hard") and days_until_run == 2:
-        return _pick_("push", reason="2 days before hard/long — push day, upper body only")
+        return _pick_("push", reason="2 days before hard/long — full-body strength has time to recover")
 
     # Day after easy run with plenty of buffer — runners or legs
     if prev_run_type in ("easy", "moderate") and days_since_run == 1 and days_until_run >= 2:
@@ -390,9 +394,9 @@ def _pick(category: str, reason: str, seed: int | None = None) -> dict:
 def _format_class(c: dict) -> dict:
     if not c:
         return None
-    # Use real class ID for URL — some On Demand entries have placeholder IDs,
-    # flag those so the UI can handle them gracefully
-    real_id = len(c["id"]) == 32  # real Peloton class IDs are 32 hex chars
+    # Some On Demand entries have made-up IDs (they look like real 32-hex IDs),
+    # so they get no link and the UI says to search the Peloton app
+    real_id = len(c["id"]) == 32 and not c.get("placeholder")
     url = f"{PELOTON_BASE}{c['id']}" if real_id else None
     return {
         "id":           c["id"],
