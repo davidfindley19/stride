@@ -3258,6 +3258,221 @@ def display_lite():
                 "<p>Stride is starting up. This page will retry in a minute.</p></body></html>"), 503
 
 
+# ── Feature: year in review, month calendar, Siri ──
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date as _date
+import time as _time
+
+
+def _merged_activities(strava, start, end):
+    """Strava + Garmin-only activities between two dates (activity_log.merge)."""
+    import activity_log
+    from garmin.sync import connect
+    lo, hi = str(start), str(end)
+    picked = [a for a in strava if lo <= (a.get("start_date_local") or "")[:10] <= hi]
+    rows = []
+    try:
+        conn = connect(STRIDE_DB)
+        try:
+            rows = activity_log.garmin_rows(conn, start, end)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - Strava alone still gives a useful answer
+        log.warning("Garmin activities unavailable", exc_info=True)
+    return activity_log.merge(picked, rows)
+
+
+def _refresh_autofill_quietly(conn):
+    """Burn-focus auto-fill for the next 7 days, so these views match the Train strip."""
+    try:
+        garmin_routes.refresh_autofill(conn)
+    except Exception:  # noqa: BLE001 - the stored plan is still fine to show
+        log.warning("plan auto-fill unavailable", exc_info=True)
+
+
+@app.route("/api/review/year")
+def api_year_review():
+    """?year=2026 (default this year): totals across every sport, vs the year before."""
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    today = datetime.now().date()
+    try:
+        year = int(request.args.get("year") or today.year)
+    except ValueError:
+        return jsonify({"error": "year must be a number like 2026"}), 400
+    if not 2000 <= year <= today.year:
+        return jsonify({"error": f"year must be between 2000 and {today.year}"}), 400
+    key = f"year_review:{year}:{today}"
+    cached = cache_get(key)
+    if cached:
+        return jsonify(cached)
+    try:
+        import year_review
+        strava = strava_activities()
+        first = min(((a.get("start_date_local") or "")[:4] for a in strava if a.get("start_date_local")), default="")
+        years = list(range(today.year, min(int(first) if first.isdigit() else today.year, today.year) - 1, -1))
+        acts = _merged_activities(strava, _date(year - 1, 1, 1), _date(year, 12, 31))
+        out = year_review.build(acts, year, today, years=years)
+        cache_set(key, out)
+        return jsonify(out)
+    except Exception as e:
+        return api_error(e)
+
+
+@app.route("/api/calendar/month")
+def api_calendar_month():
+    """?month=2026-12 (default this month): Monday-first weeks with done and planned sessions."""
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    import month_calendar as mc
+    from garmin import plan as gplan
+    from garmin.sync import connect
+    today = datetime.now().date()
+    try:
+        first = mc.parse_month(request.args.get("month"), today)
+    except ValueError:
+        return jsonify({"error": "month must look like 2026-12"}), 400
+    try:
+        start, end = mc.grid_bounds(first)
+        acts = _merged_activities(strava_activities(), start, end)
+        weeks = []
+        conn = connect(STRIDE_DB)
+        try:
+            if start <= today + timedelta(days=7) and end >= today:
+                _refresh_autofill_quietly(conn)     # same week as the Train strip
+            for monday in mc.mondays(first):
+                try:
+                    extra = _runna_week(monday)
+                except Exception:  # noqa: BLE001 - Runna is optional
+                    extra = {}
+                try:
+                    weeks.append(gplan.week_status(conn, today, extra=extra, start=monday))
+                except Exception:  # noqa: BLE001 - that week just shows no plan
+                    log.warning("calendar: plan for week of %s unavailable", monday, exc_info=True)
+        finally:
+            conn.close()
+        return jsonify(mc.build(first, today, acts, weeks))
+    except Exception as e:
+        return api_error(e)
+
+
+SIRI_TTL = 180          # seconds a /api/today answer is reused
+SIRI_WAIT = 6           # seconds to wait for Runna and the fuel plan before answering without them
+_siri_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="siri")
+_siri_jobs = {}
+
+
+def _siri_fuel():
+    """Today's macro targets from build_plan_days (kept for CACHE_TTL)."""
+    today = str(datetime.now().date())
+    hit = cache_get("siri_fuel")
+    if hit and hit["date"] == today:
+        return hit["macros"]
+    days, _, _ = build_plan_days(with_peloton=False)
+    d = next((x for x in days if x.get("is_today")), None)
+    macros = {**(d.get("macros") or {}), "day_type": d.get("day_type")} if d else None
+    cache_set("siri_fuel", {"date": today, "macros": macros})
+    return macros
+
+
+def _siri_job(name, fn, *args):
+    """Run fn in the background, reusing a run of the same job still in flight."""
+    fut = _siri_jobs.get(name)
+    if fut is None or fut.done():
+        fut = _siri_jobs[name] = _siri_pool.submit(fn, *args)
+    return fut
+
+
+def _siri_wait(fut, deadline, default):
+    try:
+        return fut.result(timeout=max(0.1, deadline - _time.monotonic()))
+    except Exception:  # noqa: BLE001 - slow or failed: answer without it
+        return default
+
+
+def _siri_match_today(conn, day, today):
+    """Done/extras for today against Strava + Garmin, as the month calendar does
+    (week_status only sees Garmin). Reads the local Strava store without syncing,
+    so it stays fast; the fuel plan's build syncs it."""
+    import activity_log, strava_store
+    import month_calendar as mc
+    try:
+        stored = strava_store.activities(STRIDE_DB)
+    except Exception:  # noqa: BLE001
+        stored = []
+    ds = str(today)
+    picked = [a for a in stored if (a.get("start_date_local") or "")[:10] == ds]
+    acts = activity_log.merge(picked, activity_log.garmin_rows(conn, today, today))
+    day["sessions"], used = mc.match_day(day["sessions"], acts, today, today)
+    day["extras"] = [{"label": a["label"], "minutes": a["minutes"], "time": a["time"]}
+                     for a in map(mc.describe, (x for x in acts if id(x) not in used))]
+
+
+def _siri_payload():
+    """Everything /api/today.txt|json says. Each piece degrades on its own."""
+    import siri
+    from garmin import plan as gplan, readiness
+    from garmin.sync import connect
+    today = datetime.now().date()
+    hit = _cache.get("siri_today")
+    if hit and hit["val"]["date"] == str(today) and (datetime.now() - hit["ts"]).total_seconds() < SIRI_TTL:
+        return hit["val"]
+    deadline = _time.monotonic() + SIRI_WAIT
+    fuel_job = _siri_job("fuel", _siri_fuel)
+    runna_job = _siri_job("runna", _runna_week, today)
+    rd = rec = days = None
+    try:
+        conn = connect(STRIDE_DB)
+        try:
+            try:
+                rd = readiness.compute(conn, today).as_dict()
+            except Exception:  # noqa: BLE001
+                log.warning("siri: readiness unavailable", exc_info=True)
+            row = conn.execute("SELECT sleep_seconds, sleep_score FROM recovery_daily WHERE date=?",
+                               (str(today),)).fetchone()
+            rec = dict(row) if row else None
+            extra = _siri_wait(runna_job, deadline, {}) or {}
+            _refresh_autofill_quietly(conn)
+            try:
+                days = gplan.week_status(conn, today, extra=extra, start=today)["days"]
+                _siri_match_today(conn, days[0], today)
+            except Exception:  # noqa: BLE001
+                log.warning("siri: plan unavailable", exc_info=True)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        log.warning("siri: Garmin database unavailable", exc_info=True)
+    fuel = _siri_wait(fuel_job, deadline, None)
+    out = siri.payload(today, rd, rec, days, fuel)
+    if fuel is not None and days is not None:     # a partial answer isn't reused
+        cache_set("siri_today", out)
+    return out
+
+
+@app.route("/api/today.json")
+def api_today_json():
+    """Today for Shortcuts: date, readiness, sleep, sessions, tomorrow, fuel (any may be null)."""
+    import siri
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    try:
+        return jsonify(_siri_payload())
+    except Exception:  # noqa: BLE001 - never a 500 for a Shortcut
+        log.exception("today.json failed")
+        return jsonify(siri.payload(datetime.now().date()))
+
+
+@app.route("/api/today.txt")
+def api_today_txt():
+    """Today in a few short lines, for Siri to read aloud or a Shortcuts widget."""
+    import siri
+    if not _get_token("access_token"):
+        return app.response_class("Stride isn't signed in to Strava.\n", status=401, mimetype="text/plain")
+    try:
+        text = siri.to_text(_siri_payload())
+    except Exception:  # noqa: BLE001 - never a 500 for a Shortcut
+        log.exception("today.txt failed")
+        text = siri.to_text(siri.payload(datetime.now().date()))
+    return app.response_class(text, mimetype="text/plain")
+
+
 if __name__ == "__main__":
     # STRIDE_NO_SYNC=1 skips the Garmin background sync, for a second copy (e.g. a
     # test server on another port) sharing the same database

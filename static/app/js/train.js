@@ -6,6 +6,7 @@ import {
 } from "./core.js";
 import { droppedBanner, openDayEditor, openFocusPicker, openPlanEditor, fmtTime } from "./plan-ui.js";
 import { loadChart } from "./today.js";
+import { monthCard } from "./month.js";
 
 const LOAD = {
   easing: ["Easing off", "pill--info", "Last 7 days are below your usual. There's room to add work."],
@@ -22,6 +23,7 @@ export async function mount(root) {
   const zones = card("Intensity balance", { icon: "heart", color: "var(--heart)", info: "intensity", cls: "span-6" }, skeleton(5));
   const fit = card("Fitness & form", { icon: "trophy", info: "fitness", cls: "span-6" }, skeleton(5));
   clear(root, plan, load, vol, zones, fit);
+  plan.after(monthCard(() => renderPlan(plan, root)));
 
   renderPlan(plan, root);
   api("/api/training/load?days=84").then((l) => renderLoad(load, l)).catch((e) => body(load, errorState(e)));
