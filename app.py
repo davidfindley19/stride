@@ -55,6 +55,13 @@ _data_lock = threading.RLock()
 
 
 def _write_atomic(path, text, mode=None):
+    """Replace path's contents in one step, keeping its permissions (.env and
+    tokens.json hold secrets and are 0600) unless mode is given."""
+    if mode is None:
+        try:
+            mode = os.stat(path).st_mode & 0o777
+        except FileNotFoundError:
+            pass
     tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp, "w") as f:
         f.write(text)

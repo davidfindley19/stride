@@ -222,6 +222,12 @@ def _same(a: list[dict], b: list[dict]) -> bool:
 
 def apply(today: date | None = None, readiness_call: str | None = None) -> dict:
     """Recompute and save auto overrides for the window. Writes only on change."""
+    from .plan import PLAN_LOCK
+    with PLAN_LOCK:
+        return _apply(today, readiness_call)
+
+
+def _apply(today: date | None, readiness_call: str | None) -> dict:
     from .plan import load_plan, save_plan
     today = today or date.today()
     pl = load_plan()
@@ -246,6 +252,12 @@ def apply(today: date | None = None, readiness_call: str | None = None) -> dict:
 def set_focus(d: date, key: str | None, today: date | None = None,
               readiness_call: str | None = None) -> dict:
     """Tag (or clear, with None) one date's Burn focus, then refill the window."""
+    from .plan import PLAN_LOCK
+    with PLAN_LOCK:
+        return _set_focus(d, key, today, readiness_call)
+
+
+def _set_focus(d: date, key: str | None, today: date | None, readiness_call: str | None) -> dict:
     from .plan import load_plan, save_plan
     pl = load_plan()
     bf = dict(pl.get("burn_focus") or {})

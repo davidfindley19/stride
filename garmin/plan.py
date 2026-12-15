@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 from datetime import date, timedelta
 
 from .env import ROOT
@@ -60,6 +61,11 @@ def _extra_planned(monday: date) -> dict:
         return {}
 
 
+# Held around every load→modify→save, so concurrent requests (Today loads the
+# week and the fuel plan at once; both run the auto-fill) don't race.
+PLAN_LOCK = threading.RLock()
+
+
 class PlanFileError(ValueError):
     """winter_plan.json exists but can't be parsed; it is never overwritten."""
 
@@ -78,16 +84,17 @@ def load_plan() -> dict:
 
 
 def save_plan(plan: dict) -> None:
-    try:
-        json.loads(PLAN_FILE.read_text())
-    except FileNotFoundError:
-        pass
-    except json.JSONDecodeError as e:
-        raise PlanFileError(f"winter_plan.json has a syntax error ({e}); fix it before editing the plan") from e
-    # Temp file + rename: a request reading the plan never sees half a file
-    tmp = PLAN_FILE.with_name(f"{PLAN_FILE.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(plan, indent=2))
-    os.replace(tmp, PLAN_FILE)
+    with PLAN_LOCK:
+        try:
+            json.loads(PLAN_FILE.read_text())
+        except FileNotFoundError:
+            pass
+        except json.JSONDecodeError as e:
+            raise PlanFileError(f"winter_plan.json has a syntax error ({e}); fix it before editing the plan") from e
+        # Temp file + rename: a request reading the plan never sees half a file
+        tmp = PLAN_FILE.with_name(f"{PLAN_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(plan, indent=2))
+        os.replace(tmp, PLAN_FILE)
 
 
 def sessions_for(plan: dict, d: date) -> list[dict]:
@@ -109,15 +116,16 @@ def set_day(d: date, sessions: list[dict] | None, today: date | None = None) -> 
     """Override one date's sessions (None resets it to the template). Overrides
     older than 30 days are pruned."""
     today = today or date.today()
-    pl = load_plan()
-    ov = {k: v for k, v in (pl.get("overrides") or {}).items()
-          if k >= str(today - timedelta(days=30))}
-    if sessions is None:
-        ov.pop(str(d), None)
-    else:
-        ov[str(d)] = sessions
-    pl["overrides"] = dict(sorted(ov.items()))
-    save_plan(pl)
+    with PLAN_LOCK:
+        pl = load_plan()
+        ov = {k: v for k, v in (pl.get("overrides") or {}).items()
+              if k >= str(today - timedelta(days=30))}
+        if sessions is None:
+            ov.pop(str(d), None)
+        else:
+            ov[str(d)] = sessions
+        pl["overrides"] = dict(sorted(ov.items()))
+        save_plan(pl)
     return pl
 
 

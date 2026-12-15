@@ -83,3 +83,42 @@ def test_bad_numbers_rejected(app_client):
     assert c.post("/api/weight/history", json={"weight_lbs": "nan"}).status_code == 400
     assert c.post("/api/fuel/weight", json={"weight_lbs": "inf"}).status_code == 400
     assert c.post("/api/shoes", json={"name": "Pegasus", "alert_miles": 0}).status_code == 400
+
+
+def test_failed_backfill_survives_mark_stale(tmp_path, monkeypatch):
+    """'Refresh all data' after a failed first backfill must not turn it incremental."""
+    monkeypatch.setattr(strava_store, "PER_PAGE", 10)
+    db = str(tmp_path / "s.db")
+    acts = _acts(35)
+    strava_store.sync(db, _fetcher(acts, fail_on=3))
+    strava_store.mark_stale(db)
+    assert strava_store.sync(db, _fetcher(acts))["mode"] == "full"
+    assert len(strava_store.activities(db)) == 35
+
+
+def test_atomic_write_keeps_secret_file_private(app_client, tmp_path):
+    stride, _ = app_client
+    import os
+    p = tmp_path / ".env"
+    p.write_text("A=1\n")
+    os.chmod(p, 0o600)
+    stride._write_atomic(str(p), "A=2\n")
+    assert p.read_text() == "A=2\n" and oct(os.stat(p).st_mode)[-3:] == "600"
+
+
+def test_concurrent_plan_saves(tmp_path):
+    import threading
+    from garmin import plan
+    plan.save_plan(plan.DEFAULT_PLAN)
+    errors = []
+
+    def work():
+        try:
+            for _ in range(100):
+                plan.save_plan(plan.load_plan())
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+    threads = [threading.Thread(target=work) for _ in range(4)]
+    for t in threads: t.start()
+    for t in threads: t.join()
+    assert not errors and plan.load_plan()["name"] == plan.DEFAULT_PLAN["name"]

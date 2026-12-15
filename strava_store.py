@@ -71,12 +71,17 @@ def sync(db_path: str, fetch_page: FetchPage, force: bool = False) -> dict:
             newest = conn.execute("SELECT MAX(start_date) FROM strava_activities").fetchone()[0]
             # A first backfill that failed partway has rows but must start over,
             # or the older pages would never be fetched
-            backfilled = _meta(conn, "full_done") == "1" or _meta(conn, "last_sync") is not None
+            full_done = _meta(conn, "full_done")
+            # (databases from before full_done existed: a completed sync set last_sync)
+            backfilled = full_done == "1" or (full_done is None and _meta(conn, "last_sync") is not None)
             after = (_epoch(newest) - OVERLAP_SECONDS) if newest and backfilled and not force else None
             fetched, seen, complete = 0, set(), False
             for page in range(1, MAX_PAGES + 1):
                 data = fetch_page(page, PER_PAGE, after)
                 if data is None:            # request failed: keep what we have, retry later
+                    if after is None:       # a full sync that didn't finish must run again in full
+                        _set_meta(conn, "full_done", 0)
+                        conn.commit()
                     return {"fetched": fetched, "mode": "error"}
                 for a in data:
                     if "id" not in a:

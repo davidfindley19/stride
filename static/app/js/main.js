@@ -36,16 +36,7 @@ async function show(name) {
   document.title = name === "today" ? "Stride" : `${VIEWS[name].title} · Stride`;
   window.scrollTo({ top: 0 });
   const root = $(`#view-${name}`);
-  const mod = mounted.get(name);
-  if (mod && mod.mount) {
-    // Re-render a tab whose data changed elsewhere (a plan edit, a sync) or went stale
-    const at = mountedAt.get(name) || 0;
-    if (at < dataChangedAt || Date.now() - at > STALE_MS) {
-      mountedAt.set(name, Date.now());
-      if (Date.now() - at > STALE_MS) forget();
-      clear(root); mod.mount(root);
-    }
-  }
+  refreshIfStale(name);
   if (!mounted.has(name)) {
     mounted.set(name, true);
     mountedAt.set(name, Date.now());
@@ -61,6 +52,17 @@ async function show(name) {
   }
 }
 
+/** Re-render a mounted tab whose data changed elsewhere (a plan edit, a sync) or went stale. */
+function refreshIfStale(name) {
+  const mod = mounted.get(name);
+  if (!mod || !mod.mount) return;
+  const at = mountedAt.get(name) || 0;
+  if (at >= dataChangedAt && Date.now() - at <= STALE_MS) return;
+  if (Date.now() - at > STALE_MS) forget();
+  mountedAt.set(name, Date.now());
+  const root = $(`#view-${name}`); clear(root); mod.mount(root);
+}
+
 /** Re-render every mounted view (after a data refresh). */
 export function refreshAll() {
   forget();
@@ -71,7 +73,7 @@ export function refreshAll() {
 
 // Coming back to the app after a while: re-check the visible tab
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && current) { const name = current; current = null; show(name); }
+  if (!document.hidden && current) refreshIfStale(current);
 });
 
 // ── Guide ────────────────────────────────────────────────────────────────

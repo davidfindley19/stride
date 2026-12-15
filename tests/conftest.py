@@ -17,6 +17,7 @@ def app_client(tmp_path, monkeypatch):
     import importlib, app as stride
     importlib.reload(stride)
     monkeypatch.setattr(stride, "_TOKENS_PATH", str(tmp_path / "tokens.json"))
+    monkeypatch.setattr(plan, "EXTRA_PLANNED", None)   # the reload pointed it at Runna again
     connect(tmp_path / "s.db").close()
     return stride, stride.app.test_client()
 
