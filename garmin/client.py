@@ -131,19 +131,23 @@ class GarminClient:
 
     # ---------- requests ----------
     def get(self, path: str, params: dict | None = None) -> Any:
+        stale = False
         for attempt in range(2):
             resp = self.session.get(
                 BASE_URL + path,
                 params=params,
-                headers={"Authorization": f"Bearer {self.token(force=attempt > 0)}",
+                headers={"Authorization": f"Bearer {self.token(force=stale)}",
                          "Accept": "application/json"},
                 timeout=self.timeout,
             )
             if resp.status_code == 401 and attempt == 0:
-                continue  # cached token went stale; exchange the key again
+                stale = True  # cached token went stale; exchange the key again
+                continue
             if resp.status_code == 204:
                 return None
-            if resp.status_code == 429:
+            if resp.status_code == 429 and attempt == 0:
+                # Rate limited: wait and retry with the same token (no point
+                # waiting after the last attempt, it raises below)
                 time.sleep(int(resp.headers.get("Retry-After", 30)))
                 continue
             resp.raise_for_status()

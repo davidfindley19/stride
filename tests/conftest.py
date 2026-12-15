@@ -19,3 +19,9 @@ def app_client(tmp_path, monkeypatch):
     monkeypatch.setattr(stride, "_TOKENS_PATH", str(tmp_path / "tokens.json"))
     connect(tmp_path / "s.db").close()
     return stride, stride.app.test_client()
+
+
+@pytest.fixture(autouse=True)
+def _no_runna_hook(monkeypatch):
+    """week_status never reaches out to Google during tests."""
+    monkeypatch.setattr(plan, "EXTRA_PLANNED", None)

@@ -90,9 +90,9 @@ def load_ratio(conn: sqlite3.Connection, day: date) -> float | None:
             "WHERE date BETWEEN ? AND ?", (str(start), str(day))).fetchone()
         return r[0] or 0.0
     # Ratio is meaningless until there's enough history for a chronic baseline.
-    first = conn.execute(
-        "SELECT MIN(date) FROM garmin_activities WHERE date >= ?",
-        (str(day - timedelta(days=27)),)).fetchone()[0]
+    # Earliest activity ever (as training.load_series does): a quiet week at the
+    # start of the 28 days is real history, and exactly when the ratio matters
+    first = conn.execute("SELECT MIN(date) FROM garmin_activities").fetchone()[0]
     if not first or first > str(day - timedelta(days=21)):
         return None
     acute, chronic = total(7) / 7, total(28) / 28

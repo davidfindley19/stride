@@ -178,18 +178,27 @@ def sync(client: GarminClient, conn: sqlite3.Connection,
             if rec.get(key):
                 upsert_recovery(conn, rec[key], **mapper(rec))
         counts[name] = len(rows)
+        conn.commit()   # per service: don't hold the write lock across the next fetch
 
     try:
         acts = client.activities(start, end)
+        seen = set()
         for rec in acts:
             row = map_activity(rec)
             if row["activity_id"] is None:
                 continue
+            seen.add(row["activity_id"])
             cols = ", ".join(row)
             conn.execute(
                 f"INSERT OR REPLACE INTO garmin_activities ({cols}) "
                 f"VALUES ({', '.join('?' * len(row))})", list(row.values()))
+        # Activities deleted in Garmin Connect (e.g. a duplicate ride) go too
+        gone = [r[0] for r in conn.execute(
+            "SELECT activity_id FROM garmin_activities WHERE date BETWEEN ? AND ?",
+            (str(start), str(end))) if r[0] not in seen]
+        conn.executemany("DELETE FROM garmin_activities WHERE activity_id=?", [(i,) for i in gone])
         counts["activities"] = len(acts)
+        conn.commit()
     except Exception as exc:
         counts["activities"] = f"error: {exc}"
 

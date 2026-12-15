@@ -8,6 +8,8 @@ weekly template for that one date (an empty list makes it a rest day).
 from __future__ import annotations
 
 import json
+import logging
+import os
 import sqlite3
 from datetime import date, timedelta
 
@@ -43,6 +45,25 @@ DEFAULT_PLAN = {
 }
 
 
+# app.py points this at a function(monday) -> {date_str: [session]} with Runna's
+# planned runs, so every week_status caller (Train, briefs, digest) sees them.
+EXTRA_PLANNED = None
+
+
+def _extra_planned(monday: date) -> dict:
+    if not EXTRA_PLANNED:
+        return {}
+    try:
+        return EXTRA_PLANNED(monday) or {}
+    except Exception:  # noqa: BLE001
+        logging.getLogger("stride").warning("extra planned sessions unavailable", exc_info=True)
+        return {}
+
+
+class PlanFileError(ValueError):
+    """winter_plan.json exists but can't be parsed; it is never overwritten."""
+
+
 def load_plan() -> dict:
     try:
         return json.loads(PLAN_FILE.read_text())
@@ -50,11 +71,23 @@ def load_plan() -> dict:
         save_plan(DEFAULT_PLAN)
         return json.loads(json.dumps(DEFAULT_PLAN))
     except json.JSONDecodeError:
+        # Show the default meanwhile, but save_plan refuses to replace the file,
+        # so a typo in a hand edit doesn't wipe the real plan
+        logging.getLogger("stride").error("winter_plan.json has a syntax error; using the default plan")
         return json.loads(json.dumps(DEFAULT_PLAN))
 
 
 def save_plan(plan: dict) -> None:
-    PLAN_FILE.write_text(json.dumps(plan, indent=2))
+    try:
+        json.loads(PLAN_FILE.read_text())
+    except FileNotFoundError:
+        pass
+    except json.JSONDecodeError as e:
+        raise PlanFileError(f"winter_plan.json has a syntax error ({e}); fix it before editing the plan") from e
+    # Temp file + rename: a request reading the plan never sees half a file
+    tmp = PLAN_FILE.with_name(f"{PLAN_FILE.name}.{os.getpid()}.tmp")
+    tmp.write_text(json.dumps(plan, indent=2))
+    os.replace(tmp, PLAN_FILE)
 
 
 def sessions_for(plan: dict, d: date) -> list[dict]:
@@ -123,7 +156,7 @@ def week_status(conn: sqlite3.Connection, today: date | None = None,
     today = today or date.today()
     plan = load_plan()
     monday = start or today - timedelta(days=today.weekday())
-    extra = extra or {}
+    extra = _extra_planned(monday) if extra is None else extra
     done = _done_by_day(conn, monday, monday + timedelta(days=6))
     in_block = plan.get("start", "") <= str(today) <= plan.get("end", "9999")
 

@@ -51,7 +51,7 @@ def _recent_activities(conn, day: date, days: int = 7) -> list[dict]:
         "SELECT date, type_key, name, ROUND(duration_s/60) AS minutes, "
         "ROUND(distance_m/1609.344, 1) AS miles, avg_hr, training_load "
         "FROM garmin_activities WHERE date BETWEEN ? AND ? ORDER BY start_local",
-        (str(day - timedelta(days=days)), str(day))).fetchall()
+        (str(day - timedelta(days=days - 1)), str(day))).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -158,7 +158,9 @@ def build_week_inputs(conn: sqlite3.Connection, day: date) -> dict:
         vals = [r[key] for r in rows if r.get(key) is not None]
         return round(sum(vals) / len(vals), 1) if vals else None
 
-    last7, prior = rec[-7:], rec[:-7]
+    # By date, not row count: missing days mustn't pull older data into "last 7"
+    cut = str(day - timedelta(days=6))
+    last7, prior = [r for r in rec if r["date"] >= cut], [r for r in rec if r["date"] < cut]
     trend = {k: {"last_7d": avg(last7, k), "prior_21d": avg(prior, k)}
              for k in ("hrv_last_night", "sleep_seconds", "sleep_score", "resting_hr", "bb_max")}
     return {

@@ -122,6 +122,24 @@ def compute(plan: dict, today: date, readiness_call: str | None = None) -> dict[
         s = work[d][i]
         work[d][i] = {**s, "title": Z2_TITLE, "why": why}
 
+    # 0. A move recorded on an earlier day this week stays put once that day
+    #    leaves the window (otherwise the target would revert to its template
+    #    and the week's key ride would vanish).
+    ov = plan.get("overrides") or {}
+    for back in range(1, WINDOW):
+        p = today - timedelta(days=back)
+        if p.isocalendar()[:2] != today.isocalendar()[:2]:
+            break
+        for s in ov.get(str(p), []):
+            t = date.fromisoformat(s["moved_to"]) if s.get("auto") and s.get("moved_to") else None
+            if t not in editable:
+                continue
+            hard = next((x for x in template_for(plan, p) if is_hard(x)), None)
+            j = next((k for k, x in enumerate(work[t]) if x["sport"] == "ride" and not is_hard(x)), None)
+            if hard and j is not None:
+                work[t][j] = {**hard, "why": f"Moved here from {p:%a}: fresh legs after "
+                                             f"{_label(plan, t - timedelta(days=1))}"}
+
     # 1. Intensity never lands the day after a leg-heavy Burn.
     for d in days:
         if d not in editable:
@@ -136,7 +154,8 @@ def compute(plan: dict, today: date, readiness_call: str | None = None) -> dict[
                 moved, easy = work[d][i], work[target][j]
                 work[target][j] = {**moved, "why": f"Moved here from {d:%a}: fresh legs after "
                                    f"{_label(plan, target - timedelta(days=1))}"}
-                work[d][i] = {**easy, "why": f"{why_here}; intensity moved to {target:%a}"}
+                work[d][i] = {**easy, "why": f"{why_here}; intensity moved to {target:%a}",
+                              "moved_to": str(target)}
             else:
                 downgrade(d, i, f"{why_here}, so this ride stays easy")
 
@@ -216,7 +235,11 @@ def apply(today: date | None = None, readiness_call: str | None = None) -> dict:
     bf = {k: v for k, v in (pl.get("burn_focus") or {}).items() if k >= cutoff}
     if new != ov or bf != (pl.get("burn_focus") or {}):
         pl["overrides"], pl["burn_focus"] = new, bf
-        save_plan(pl)
+        try:
+            save_plan(pl)
+        except ValueError:   # plan file unreadable: show the result, don't overwrite it
+            import logging
+            logging.getLogger("stride").warning("auto-fill not saved", exc_info=True)
     return pl
 
 

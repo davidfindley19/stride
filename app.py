@@ -3201,6 +3201,8 @@ def _runna_week(monday):
 
 
 garmin_routes.EXTRA_PLANNED = _runna_week
+import garmin.plan as _garmin_plan
+_garmin_plan.EXTRA_PLANNED = _runna_week
 garmin_routes.ON_REFRESH = lambda: _cache.pop("runna", None)
 
 

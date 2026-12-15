@@ -149,6 +149,7 @@ export async function openPlanEditor(onSaved) {
     (p.focus_types || []).map((t) => h("input.input", { type: "text", value: t.label, maxlength: "30", data: { key: t.key, kind: t.kind }, "aria-label": `Name for ${t.label}` })));
 
   function save() {
+    if (!p) { err.textContent = "The plan hasn't loaded yet."; return; }
     const week = {};
     for (const box of days.querySelectorAll(".ed-day")) {
       const s = readRows(box);

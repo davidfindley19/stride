@@ -70,16 +70,24 @@ def run_sync(days: int = 3) -> dict:
     return _status
 
 
+def _sync_days() -> int:
+    """Days to sync: 120 on first start, else back to the newest stored day
+    (plus a little overlap), so gaps from the Mac being off get filled."""
+    conn = _conn()
+    newest = conn.execute("SELECT MAX(date) FROM recovery_daily").fetchone()[0]
+    conn.close()
+    if not newest:
+        return 120
+    return max(3, min(120, (date.today() - date.fromisoformat(newest)).days + 3))
+
+
 def start_background_sync() -> None:
-    """Backfill 120 days on first start, then sync the last 3 days every 30 min."""
+    """Backfill 120 days on first start, then sync every 30 min from the newest
+    stored day (normally the last 3 days)."""
     def loop():
-        conn = _conn()
-        empty = conn.execute("SELECT COUNT(*) FROM recovery_daily").fetchone()[0] == 0
-        conn.close()
-        run_sync(120 if empty else 3)
         while True:
+            run_sync(_sync_days())
             time.sleep(SYNC_INTERVAL)
-            run_sync(3)
     threading.Thread(target=loop, name="garmin-sync", daemon=True).start()
 
 
@@ -228,11 +236,14 @@ def plan_template():
         body = request.get_json(silent=True)
         if not isinstance(body, dict) or not isinstance(body.get("week"), dict):
             return jsonify({"error": "expected a plan object with a 'week' map"}), 400
+        # A whole week, so a half-loaded editor can't save {} and wipe the template
+        if set(body["week"]) != set(plan.DAYS):
+            return jsonify({"error": "the week must list all seven days"}), 400
         for dow, sessions in body["week"].items():
-            if dow not in plan.DAYS or not isinstance(sessions, list):
+            if not isinstance(sessions, list):
                 return jsonify({"error": f"bad day: {dow}"}), 400
             for x in sessions:
-                if x.get("sport") not in training.CATEGORIES or not x.get("title"):
+                if not isinstance(x, dict) or x.get("sport") not in training.CATEGORIES or not x.get("title"):
                     return jsonify({"error": f"bad session on {dow}"}), 400
         types = body.get("focus_types")
         if types is not None:
@@ -253,6 +264,11 @@ def _bad_sessions(sessions) -> bool:
     return not isinstance(sessions, list) or any(
         not isinstance(x, dict) or x.get("sport") not in training.CATEGORIES or not x.get("title")
         for x in sessions)
+
+
+@garmin_bp.errorhandler(plan.PlanFileError)
+def _plan_file_error(exc):
+    return jsonify({"error": str(exc)}), 409
 
 
 @garmin_bp.route("/api/plan/day", methods=["POST"])

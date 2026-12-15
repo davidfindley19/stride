@@ -144,3 +144,15 @@ def test_dropped_routes(tmp_path, monkeypatch):
     assert c.get("/api/plan/dropped").status_code == 200
     assert c.post("/api/plan/dropped", json={"action": "nope"}).status_code == 400
     assert c.post("/api/plan/refresh").get_json()["ok"] is True
+
+
+def test_moved_ride_stays_after_source_day_passes():
+    """Wed's structured ride moved to Sat must still be on Sat once Wed is past."""
+    _setup()
+    for d, k in [(MON, "upper"), (TUE, "lower"), (THU, "full"), (FRI, "upper")]:
+        focus.set_focus(d, k, today=MON)
+    assert "structured" in _day(SAT)[0]["title"].lower()
+    focus.apply(today=THU)
+    sat = _day(SAT)
+    assert "structured" in sat[0]["title"].lower() and "Moved here from Wed" in sat[0]["why"]
+    assert "Zone 2" in _day(WED)[0]["title"]
