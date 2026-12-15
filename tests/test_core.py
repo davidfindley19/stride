@@ -136,16 +136,6 @@ def test_extra_planned_replaces_template_run(tmp_path):
 
 
 # ---------- App-level ----------
-@pytest.fixture
-def app_client(tmp_path, monkeypatch):
-    monkeypatch.setenv("STRIDE_DB", str(tmp_path / "s.db"))
-    monkeypatch.setenv("FLASK_SECRET_KEY", "test")
-    import importlib, app as stride
-    importlib.reload(stride)
-    monkeypatch.setattr(stride, "_TOKENS_PATH", str(tmp_path / "tokens.json"))
-    connect(tmp_path / "s.db").close()
-    return stride, stride.app.test_client()
-
 
 def test_tokens_stay_server_side(app_client):
     stride, c = app_client

@@ -812,8 +812,9 @@ def fetch_runna_events(now, past_days=7, future_days=14):
     ev_resp = _google_get(
         f"{GOOGLE_CAL_BASE}/calendars/{runna_cal['id']}/events",
         params={
-            "timeMin":      start.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "timeMax":      (now + timedelta(days=future_days)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            # Local times, sent with their UTC offset (not mislabelled as Z)
+            "timeMin":      start.astimezone().isoformat(timespec="seconds"),
+            "timeMax":      (now + timedelta(days=future_days)).astimezone().isoformat(timespec="seconds"),
             "singleEvents": "true",
             "orderBy":      "startTime",
             "maxResults":   100,
@@ -825,16 +826,42 @@ def fetch_runna_events(now, past_days=7, future_days=14):
     events = []
     for ev in ev_resp.json().get("items", []):
         title = ev.get("summary", "")
-        st    = ev.get("start", {})
-        ds    = st.get("date") or st.get("dateTime", "")[:10]
+        desc  = ev.get("description") or ""
+        ds    = _event_local_date(ev.get("start", {}))
         if title and ds:
+            done = _is_runna_completed(desc)
             events.append({
-                "date":     ds,
-                "title":    title,
-                "day_type": classify_runna_event(title, ev.get("description", "")),
-                "miles":    _parse_distance_mi(title, ev.get("description", "")),
+                "date":      ds,
+                "title":     title,
+                "day_type":  classify_runna_event(title, desc),
+                # A finished workout's real distance is in its summary; the title
+                # can name a rep length ("Over and Unders 1km")
+                "miles":     _parse_distance_mi("", desc) if done else _parse_distance_mi(title, desc),
+                "completed": done,
             })
     return events, "ok"
+
+
+def _event_local_date(start):
+    """Local calendar date (YYYY-MM-DD) of a Google Calendar event start.
+    All-day events carry a plain date; timed ones are UTC instants, so an
+    evening workout in Central time is already tomorrow in UTC."""
+    if start.get("date"):
+        return start["date"]
+    raw = start.get("dateTime") or ""
+    if not raw:
+        return ""
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d")
+    except ValueError:
+        return raw[:10]
+
+
+def _is_runna_completed(description):
+    """Runna writes each finished activity (including non-Runna ones synced from
+    Strava) back to its calendar as a timed event with a summary. Those record
+    what was done, not what is planned."""
+    return "📊 Summary" in description or "activityId=" in description
 
 
 def merge_schedule(strava_acts, runna_events):
@@ -906,6 +933,10 @@ def merge_schedule(strava_acts, runna_events):
                 e["planned_title"] = pl["title"]
                 e["planned_miles"] = pl["miles"]
                 entries.append(e)
+            elif pl.get("completed"):
+                # Runna's record of a finished activity: Strava is the source of
+                # truth for what was done, so never show it as still to do
+                continue
             else:
                 entries.append({
                     "status": "planned", "source": "runna", "title": pl["title"],
