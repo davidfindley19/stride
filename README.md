@@ -38,7 +38,18 @@ card that explains the number. It follows light/dark mode and can be added to a 
   - Year heatmap, shoe mileage, goal-race planner, and a 12-week review by Claude on request
 - **Health:** HRV against your baseline, resting HR, sleep stages, Body Battery, fitness age,
   weight (logging also updates fuel targets), your heart-rate zones, and notes on what's changed
-- **Fuel:** 21-day calorie and macro plan (pick any day for its details) and meal plans
+- **Fuel** (ideas borrowed from Fuelin)
+  - 21-day calorie and macro plan (pick any day for its details) and meal plans
+  - **Session fuel:** for each session, carbs per hour and gel timing, fluid and sodium per hour,
+    and grams before and after, from its length and effort, the forecast, your sweat rate and
+    how much carb your gut has been trained to take
+  - **Food log:** log as you go (one tap from your meal plans or recent foods, or by hand) to see
+    what's left today and which of your meals fit the next one
+  - **Recovery window** on Today for 2 hours after a workout, with recovery meals that fit
+  - **Fuel lab:** sweat-rate tests and a gut-training log that personalise the numbers above
+  - **Race fuel:** carb-load days before a half marathon or longer, race breakfast and an in-race
+    gel schedule from your predicted finish
+  - **Fuel consistency:** logged days against their targets, and whether big days get more carbs
 
 The **?** button opens the guide to every metric. The previous dashboard is still at `/classic`.
 
