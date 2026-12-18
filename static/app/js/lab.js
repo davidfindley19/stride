@@ -16,8 +16,10 @@ export function sessionFuel(list, { compact = false } = {}) {
   if (compact) {
     return h("div.stack", { style: { gap: "6px", marginTop: "12px" } }, list.map((s) => h("div.inset", { style: { padding: "10px 12px" } },
       h("div", { style: { fontWeight: 650, fontSize: "13.5px" } }, `${cleanTitle(s.title)} · ${fmtMin(s.minutes)}`),
-      h("div.sub", { style: { fontSize: "13px" } }, `During: ${s.summary}`),
-      s.pre && s.pre[0] ? h("div.sub", { style: { fontSize: "13px" } }, `Before: ${s.pre[0].carbs_g} g carbs ${s.pre[0].when}`) : null)));
+      s.status === "planned"
+        ? [h("div.sub", { style: { fontSize: "13px" } }, `During: ${s.summary}`),
+          s.pre && s.pre[0] ? h("div.sub", { style: { fontSize: "13px" } }, `Before: ${s.pre[0].carbs_g} g carbs ${s.pre[0].when}`) : null]
+        : h("div.sub", { style: { fontSize: "13px" } }, `Done. After: ${s.post.protein_g} g protein + ${s.post.carbs_g} g carbs within ${s.post.within}`))));
   }
   return h("div.stack", list.map((s) => {
     const during = [];
