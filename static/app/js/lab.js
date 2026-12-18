@@ -195,7 +195,7 @@ function renderRace(el, r) {
       h("div.inset", h("div.timing__label", "During"),
         d.carbs_g_hr ? h("p", h("b", `${d.carbs_g_hr} g carbs / hour`), ` · ${d.gel_count} gel${d.gel_count === 1 ? "" : "s"}`,
           d.fluid_ml_hr ? ` · ${ml(d.fluid_ml_hr)} fluid / hour` : "", d.sodium_mg_hr ? ` · ${d.sodium_mg_hr} mg sodium / hour` : "") : h("p", "Short enough to race on breakfast alone. Water if it's hot."),
-        d.gels.length ? h("div.chips", { style: { marginTop: "6px" } }, d.gels.map((g) => h("span.chip", { style: { cursor: "default" } }, `${clock(g.minute)} · mi ${g.mile}`))) : null)),
+        d.gels.length ? h("div.chips", { style: { marginTop: "6px", flexWrap: "wrap", overflow: "visible" } }, d.gels.map((g) => h("span.chip", { style: { cursor: "default" } }, `${clock(g.minute)} · mi ${g.mile}`))) : null)),
     (p.notes || []).map((n) => h("p.sub", { style: { margin: "8px 0 0", fontSize: "13px" } }, n)));
   el.hidden = false;
 }

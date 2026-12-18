@@ -120,7 +120,7 @@ def test_carb_load_and_race_plan():
     loads = fl.carb_load_days(race, 84)
     assert sorted(loads) == ["2027-03-12", "2027-03-13"] and loads["2027-03-13"]["carbs_g"] == 840
     assert fl.carb_load_days({**race, "distance": "10K"}, 84) == {}
-    assert fl.carb_load_days({**race, "distance": "Half Marathon"}, 84)["2027-03-13"]["g_per_kg"] == 8
+    assert fl.carb_load_days({**race, "distance": "Half Marathon"}, 84)["2027-03-13"]["g_per_kg"] == 7
 
     p = fl.race_plan(race, 84, date(2027, 3, 1), finish_s=4 * 3600)
     assert p["days_out"] == 13 and p["predicted"] and p["finish_min"] == 240
@@ -246,7 +246,7 @@ def test_plan_days_get_session_fuel_and_carb_load(authed, monkeypatch, tmp_path)
     loads = [d for d in days if d.get("carb_load")]
     assert [d["date"] for d in loads] == [(today + timedelta(days=k)).strftime("%Y-%m-%d") for k in (1, 2)]
     kg = float(stride._read_env("ATHLETE_WEIGHT_LBS", "185")) * 0.4536
-    assert tm["macros"]["carbs_g"] >= 8 * kg - 10 and tm["timing"]["label"] == "Carb load"
+    assert tm["macros"]["carbs_g"] >= 7 * kg - 10 and tm["timing"]["label"] == "Carb load"
     rd = next(d for d in days if d["date"] == race_day)
     assert rd["race_day"]["name"] == "Half" and rd["timing"]["label"] == "Race day"
     # Past days and today were saved as targets for the trend

@@ -197,7 +197,7 @@ export function trendCard(cls = "span-12") {
 function renderTrend(el, t) {
   const head = el.querySelector(".card__head");
   const s = t.summary || {};
-  const rows = (t.days || []).filter((d) => d.pct);
+  const rows = (t.days || []).filter((d) => d.pct && d.date < todayISO());   // today isn't over yet
   if (!s.days_scored) {
     return clear(el, head, emptyState(s.days_logged ? "Log a full day or two and this shows how close you get to your targets." :
       "Log what you eat for a few days to see how well you're fuelling your training."));
@@ -210,7 +210,7 @@ function renderTrend(el, t) {
       h("div.stat", h("div.stat__label", "Days on target"), h("div.stat__value", s.on_target, h("small", `/ ${s.days_scored}`)), h("div.stat__note", "protein ≥90%, carbs 80–120%")),
       h("div.stat", h("div.stat__label", "Protein"), h("div.stat__value", pc(s.protein_pct)), h("div.stat__note", "typical day, of target")),
       h("div.stat", h("div.stat__label", "Carbs"), h("div.stat__value", pc(s.carbs_pct)), h("div.stat__note", "typical day, of target")),
-      h("div.stat", h("div.stat__label", "Carbs: hard vs easy"), h("div.stat__value", hv ? `${hv.hard}` : "—", h("small", hv ? `vs ${hv.easy} g` : "")),
+      h("div.stat", h("div.stat__label", "Big-day carbs"), h("div.stat__value", hv ? `${hv.hard}` : "—", h("small", hv ? `g vs ${hv.easy} easy` : "")),
         h("div.stat__note", hv ? (hv.hard > hv.easy * 1.25 ? "Periodised well" : "Eat more on big days") : "needs both day types"))),
     box,
     h("ul.legend", { style: { marginTop: "10px" } },

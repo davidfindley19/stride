@@ -1821,15 +1821,16 @@ def api_fuel_recovery():
                 break   # only the latest real workout counts
             if not act:
                 return jsonify({"active": False})
-            logged = conn.execute("SELECT name, protein, carbs FROM food_log WHERE logged_at >= ? ORDER BY logged_at",
-                                  (end.isoformat(timespec="seconds"),)).fetchall()
+            logged = conn.execute("SELECT name, protein, carbs FROM food_log WHERE date = ? AND logged_at >= ? "
+                                  "ORDER BY logged_at", (now.strftime("%Y-%m-%d"), end.isoformat(timespec="seconds"))).fetchall()
         finally:
             conn.close()
         at = _GARMIN_AS_STRAVA.get(act["type_key"] or "", "Workout")
         weight = float(_read_env("ATHLETE_WEIGHT_LBS", "185"))
         rec = fuel.post_run_nutrition(weight, (act["distance_m"] or 0) / 1609.344, int(act["duration_s"] or 0),
                                       (now - end).total_seconds() / 60, act["avg_hr"], at)
-        meals = ((_json_file("recovery_meals.json") or {}).get("meals")) or []
+        meals = ((_json_file("recovery_meals.json") or {}).get("meals")) or \
+            [m for m in _meal_catalog() if re.search(r"recovery|post", m["type"], re.I)]
         ranked = sorted(meals, key=lambda m: -fuel.score_recovery_meal(m, rec["targets"], rec["urgency"],
                                                                      rec["is_long_run"], rec["is_strength"]))[:3]
         got = {"protein": sum(r["protein"] or 0 for r in logged), "carbs": sum(r["carbs"] or 0 for r in logged)}

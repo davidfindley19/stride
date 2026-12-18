@@ -12,7 +12,7 @@
 Guidance follows the sports-nutrition consensus (ACSM / IOC / ISSN position
 stands): no carbs needed under ~45 min, 30-60 g/h for 1-2.5 h, up to 90 g/h
 beyond that for a trained gut; drink to replace most (not all) of sweat loss;
-carb load at ~8-10 g/kg/day for 36-48 h before races longer than ~90 min.
+carb load at ~7-10 g/kg/day for 36-48 h before races longer than ~90 min.
 
 Pure functions first (unit-tested); the small SQLite store is at the bottom.
 """
@@ -408,7 +408,7 @@ def carb_load_days(race: dict | None, weight_kg: float) -> dict:
     miles = race_miles(race.get("distance"))
     if miles < 13:
         return {}
-    gpk = 10 if miles >= 26 else 8
+    gpk = 10 if miles >= 26 else 7       # a half needs a lighter load than a marathon
     n = 3 if miles > 27 else 2
     return {(rd - timedelta(days=k)).isoformat(): {"carbs_g": _r(weight_kg * gpk, 10), "g_per_kg": gpk, "days_out": k}
             for k in range(1, n + 1)}
@@ -493,7 +493,10 @@ def race_plan(race: dict | None, weight_kg: float, today: date, finish_s: float 
     if days_out > 14 and minutes >= 75:
         notes.append("Rehearse this exact plan (same gels, same timing) on your next two long runs.")
     if 0 < days_out <= 7 and loads:
-        notes.append(f"Carb loading starts {min(loads)}. Keep training short and easy from here.")
+        first = date.fromisoformat(min(loads))
+        start = "Carb loading is under way" if first < today else \
+            f"Carb loading starts {'today' if first == today else f'{first:%A}'}"
+        notes.append(f"{start}. Keep training short and easy from here.")
     return {
         "race": {"name": race.get("name") or "Race", "date": rd.isoformat(), "distance": race.get("distance")},
         "days_out": days_out, "finish_min": minutes, "predicted": predicted,

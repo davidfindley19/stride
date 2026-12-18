@@ -219,7 +219,7 @@ export const GUIDE = {
     title: "Race fuel",
     body: [
       "Built from your goal race (Runs → Race) and its predicted finish time.",
-      ["Half marathon and longer: carb load the 2 days before (3 for ultras) at 8–10 g of carbs per kg. Those days show as Carb load in the fuel plan.",
+      ["Half marathon and longer: carb load the 2 days before (3 for ultras) at 7 g of carbs per kg for a half, 10 for a marathon or longer. Those days show as Carb load in the fuel plan.",
         "Race breakfast: 2 g/kg 3–4 hours before for longer races, 1 g/kg for shorter ones.",
         "During: 30 g/h for 60–90 minute races, 60 g/h up to 2½ hours, more beyond that if your gut training supports it. Gel times come with the mile you'll be at."],
       "Rehearse the exact plan on long runs before race day.",
