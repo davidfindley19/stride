@@ -181,6 +181,57 @@ export const GUIDE = {
       "Calories start from your resting energy (BMR) and weight, plus the training. Protein stays high every day; carbs move most with training load.",
     ],
   },
+  foodlog: {
+    title: "Food log",
+    body: [
+      "Log what you eat and Stride shows it against the day's targets: calories, protein, carbs and fat, and what's left.",
+      "Next suggests meals from your own meal plans that fit an even share of what's left for the rest of the day, so you know what, and how much, to eat next. One tap logs a meal; Custom takes anything else.",
+      "Recent foods come first in the Log food sheet, most-used at the top. Servings scale a meal's macros (½ to 2).",
+    ],
+  },
+  sessionfuel: {
+    title: "Session fuel",
+    body: [
+      "Numbers for fuelling each session, from how long it is, how hard it is, the forecast and your own data.",
+      ["Carbs during: none under ~45 min, 30–60 g per hour up to 2½ hours, and up to 90 g/h beyond that if your gut is trained. Over 60 g/h is capped at 10 g/h above what you've logged in gut training.",
+        "Fluid: about 70% of your sweat rate, up to 900 ml an hour. Sodium is added for sessions over 90 minutes or in the heat (~900 mg per litre of sweat).",
+        "Before: 1–1.5 g of carbs per kg 2–3 hours ahead of long or hard sessions, plus a gel just before.",
+        "After: about 0.4 g of protein per kg, and 0.5–1.2 g of carbs per kg depending on how much glycogen the session used."],
+      "Indoor sessions (treadmill, Zwift, classes) are treated as warm, because trainers have no breeze.",
+    ],
+  },
+  recovery: {
+    title: "Recovery window",
+    body: [
+      "Shows up for two hours after a Garmin workout of 20 minutes or more. Targets come from the session itself: its burn, how much glycogen it likely used and its intensity.",
+      "The first 30 minutes matter most after long or hard sessions, especially with another session within a day. The suggested recovery meals best match the targets; log one and the card turns green.",
+    ],
+  },
+  fuellab: {
+    title: "Fuel lab",
+    body: [
+      "Two quick tests that make session and race fuel yours rather than averages.",
+      "Sweat rate: weigh yourself (nude, towelled dry) before and after a 45–60 minute run and note what you drank. Each pound lost is about 450 ml of sweat. Stride uses tests from similar temperatures first.",
+      "Gut training: after runs over an hour, log the carbs you took and how your gut felt (1–5). When it felt fine (4–5), the next target goes up 10 g/h, to a ceiling of 90. This is how you get to race-day carb rates without stomach trouble.",
+    ],
+  },
+  racefuel: {
+    title: "Race fuel",
+    body: [
+      "Built from your goal race (Runs → Race) and its predicted finish time.",
+      ["Half marathon and longer: carb load the 2 days before (3 for ultras) at 8–10 g of carbs per kg. Those days show as Carb load in the fuel plan.",
+        "Race breakfast: 2 g/kg 3–4 hours before for longer races, 1 g/kg for shorter ones.",
+        "During: 30 g/h for 60–90 minute races, 60 g/h up to 2½ hours, more beyond that if your gut training supports it. Gel times come with the mile you'll be at."],
+      "Rehearse the exact plan on long runs before race day.",
+    ],
+  },
+  fueltrend: {
+    title: "Fuel consistency",
+    body: [
+      "Logged days from the last 4 weeks against their targets (today isn't counted until it's over). A day is on target with protein at 90% or more and carbs within 80–120%.",
+      "Carbs: hard vs easy checks periodisation: big training days should get clearly more carbs than easy and rest days.",
+    ],
+  },
   weight: {
     title: "Weight",
     body: ["Logging a weight saves it to your history and updates the weight Stride uses for fuel targets. Weigh at the same time of day, ideally on waking, and read the trend rather than single days."],
@@ -227,6 +278,6 @@ export const GUIDE_ORDER = [
   ["Recovery", ["hrv", "rhr", "bodybattery", "fitnessage"]],
   ["Training", ["plan", "calendar", "load", "volume", "intensity", "fitness", "zones"]],
   ["Running", ["mileage", "easypace", "efficiency", "bests", "predictions", "runtypes", "streak", "heatmap", "yearreview"]],
-  ["Fuel", ["fuel", "weight"]],
+  ["Fuel", ["fuel", "foodlog", "sessionfuel", "recovery", "racefuel", "fuellab", "fueltrend", "weight"]],
   ["Shortcuts", ["siri"]],
 ];

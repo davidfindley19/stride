@@ -1,6 +1,9 @@
-/* Fuel: 21-day calorie/macro plan (pick a day for its detail) and meal plans.
-   Data: /api/fuel/plan, /api/meals. */
+/* Fuel: 21-day calorie/macro plan (pick a day for its detail), session fuel,
+   food log, race fuel, consistency, Fuel lab and meal plans.
+   Data: /api/fuel/plan, /api/meals, food.js and lab.js endpoints. */
 import { h, api, icon, card, clear, skeleton, errorState, emptyState, fmtDate, fmtMin, cleanTitle, infoButton } from "./core.js";
+import { foodCard, trendCard } from "./food.js";
+import { sessionFuel, labCard, raceCard } from "./lab.js";
 
 const SOURCE = { strava: "From Strava", runna: "Runna plan", plan: "Winter plan", rest: "Rest day", projected: "Projected" };
 const TYPE_LABEL = { rest: "Rest", easy: "Easy", moderate: "Moderate", hard: "Hard", quality: "Hard", long: "Long", race: "Race" };
@@ -9,8 +12,9 @@ let selected = null;
 export async function mount(root) {
   const plan = card("Fuel plan", { icon: "fuel", color: "var(--fuel)", info: "fuel", cls: "span-12" }, skeleton(4, 30));
   const detail = h("div.span-12.stack");
+  const food = h("div.span-12.stack");
   const meals = card("Meals", { icon: "layers", cls: "span-12" }, skeleton(5));
-  clear(root, plan, detail, meals);
+  clear(root, plan, detail, food, raceCard("span-12"), trendCard("span-6"), labCard("span-6"), meals);
 
   let f;
   try { f = await api("/api/fuel/plan", { ttl: 300000 }); }
@@ -27,7 +31,7 @@ export async function mount(root) {
       h("span.fday__num", String(new Date(d.date + "T12:00").getDate())),
       h("span.fday__type"),
       h("span.fday__kcal", d.macros.calories.toLocaleString()));
-    b.addEventListener("click", () => { selected = d.date; strip.querySelectorAll(".fday").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); renderDetail(detail, d); });
+    b.addEventListener("click", () => { selected = d.date; strip.querySelectorAll(".fday").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); renderDetail(detail, d); renderFood(food, d); });
     return b;
   }));
   clear(plan, head, strip,
@@ -35,7 +39,13 @@ export async function mount(root) {
       [["rest", "Rest"], ["easy", "Easy"], ["hard", "Moderate / hard"], ["long", "Long"]].map(([k, l]) => h("li", { class: `dtype-${k}` }, h("span.key"), l))));
   requestAnimationFrame(() => { const sel = strip.querySelector('[aria-pressed="true"]'); if (sel) strip.scrollLeft = sel.offsetLeft - strip.clientWidth / 2 + sel.clientWidth / 2; });
   renderDetail(detail, days.find((d) => d.date === selected));
+  renderFood(food, days.find((d) => d.date === selected));
   renderMeals(meals, days.find((d) => d.is_today));
+}
+
+function renderFood(el, d) {
+  if (!d) return clear(el);
+  clear(el, foodCard(d.date, { cls: "" }));
 }
 
 function runnaChip(f) {
@@ -67,7 +77,12 @@ function renderDetail(el, d) {
       macroCell("Carbs", m.carbs_g, m.carb_pct ?? Math.round(kcal.c / tot * 100), "var(--fuel)"),
       macroCell("Protein", m.protein_g, m.protein_pct ?? Math.round(kcal.p / tot * 100), "var(--heart)"),
       macroCell("Fat", m.fat_g, m.fat_pct ?? Math.round(kcal.f / tot * 100), "var(--sleep)")),
-    t.summary ? h("p", { style: { margin: "14px 0 0" } }, t.summary) : null);
+    t.summary ? h("p", { style: { margin: "14px 0 0" } }, t.summary) : null,
+    d.carb_load && t.notes ? h("p.sub", { style: { margin: "8px 0 0", fontSize: "13.5px" } }, t.notes) : null);
+
+  const sfuel = (d.session_fuel || []).length ? h("article.card",
+    h("div.card__head", h("h2.card__title", h("span", { style: { color: "var(--fuel)" } }, icon("bolt")), "Session fuel", infoButton("sessionfuel"))),
+    sessionFuel(d.session_fuel)) : null;
 
   const sched = (d.entries || []).length ? h("article.card",
     h("div.card__head", h("h2.card__title", icon("calendar"), "Training this day")),
@@ -93,7 +108,7 @@ function renderDetail(el, d) {
     d.peloton.core_addon ? h("div.sub", { style: { fontSize: "13px", marginTop: "10px" } }, "Add core: ",
       d.peloton.core_addon.url ? h("a", { href: d.peloton.core_addon.url, target: "_blank", rel: "noopener", style: { color: "var(--info)", fontWeight: 600, textDecoration: "none" } }, d.peloton.core_addon.title) : d.peloton.core_addon.title) : null) : null;
 
-  clear(el, h("div.cols.cols-2", main, h("div.stack", sched, timing, peloton)));
+  clear(el, h("div.cols.cols-2", main, h("div.stack", sched, sfuel, timing, peloton)));
 }
 
 // ── Meals ────────────────────────────────────────────────────────────────

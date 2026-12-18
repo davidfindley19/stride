@@ -659,3 +659,17 @@ button.settings-row:hover, a.settings-row:hover { background: var(--inset-2); }
 @media (forced-colors: active) {
   .mark, .key, .dot, .range__dot { forced-color-adjust: none; }
 }
+
+/* ── Food log & Fuel lab ─────────────────────────────────────────────── */
+.macro--wide { grid-template-columns: 64px minmax(0, 1fr) 96px; }
+.food-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--hair); }
+.stack > .food-row:first-child, .list > .food-row:first-child { border-top: 0; }
+.food-row .icon-btn { width: 32px; height: 32px; }
+.food-pick {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%;
+  padding: 10px 4px; border: 0; border-top: 1px solid var(--hair); background: none; color: inherit; text-align: left; font: inherit; cursor: pointer;
+}
+.food-pick:hover { background: color-mix(in srgb, var(--inset) 60%, transparent); }
+.food-pick:disabled { opacity: .5; }
+.food-group { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--sub); padding: 12px 4px 4px; }
+.card hr.hair { border: 0; border-top: 1px solid var(--hair); margin: 16px 0; }

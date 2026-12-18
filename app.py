@@ -1302,6 +1302,7 @@ def build_plan_days(with_peloton=True):
     burned, burn_base = _garmin_burn(now)
     runna_events, runna_status = _runna_events_cached(now)
     schedule = merge_schedule(runs, runna_events)
+    fctx = _fuel_lab_context(weight_lbs, now)
 
     # All entries first, so an open day's Peloton pick can see the days after it
     entries_by_date = {}
@@ -1363,8 +1364,113 @@ def build_plan_days(with_peloton=True):
             "peloton": peloton_rec, "entries": entries,
             "fuel_sessions": fuel_sessions,
         })
+        day_plan = _with_fuel_lab(day_plan, entries, is_past, fctx)
         days.append(day_plan)
+    _save_fuel_targets([d for d in days if not d["is_future"]])
     return days, weight_lbs, runna_status
+
+
+# ── Fuel lab: session fuel, carb loading, race day (fuel_lab.py) ─────────────
+def _fuel_conn():
+    import fuel_lab
+    from garmin.sync import connect
+    return fuel_lab.ensure(connect(STRIDE_DB))
+
+
+def _fuel_temps():
+    """Mean daytime (7 AM-7 PM) feels-like temperature per date from the
+    forecast the Run weather card uses (cached there), {} without one."""
+    try:
+        import weather as weather_mod
+        from garmin.sync import connect
+        conn = connect(STRIDE_DB)
+        try:
+            loc = weather_mod.home_location(conn)
+        finally:
+            conn.close()
+        raw = weather_mod.forecast(loc["lat"], loc["lon"]) if loc else None
+        if not raw:
+            return {}
+        by = defaultdict(list)
+        for hr in weather_mod.parse_hours(raw):
+            if 7 <= hr["time"].hour <= 19:
+                by[hr["time"].date().isoformat()].append(hr["feels"])
+        return {d: round(sum(v) / len(v)) for d, v in by.items() if v}
+    except Exception:  # noqa: BLE001 - fuel falls back to typical weather
+        log.warning("fuel: forecast unavailable", exc_info=True)
+        return {}
+
+
+def _fuel_lab_context(weight_lbs, now):
+    """What every day's session fuel needs, read once per plan build."""
+    import fuel_lab
+    kg = weight_lbs * fuel_lab.LB_TO_KG
+    ctx = {"kg": kg, "temps": _fuel_temps(), "sweat": [], "gut_cap": None, "race": _goal_race(), "loads": {}}
+    try:
+        conn = _fuel_conn()
+        try:
+            ctx["sweat"] = fuel_lab.sweat_tests(conn)
+            ctx["gut_cap"] = fuel_lab.gut_status(fuel_lab.gut_logs(conn), now.date())["capacity_g_hr"]
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        log.warning("fuel lab data unavailable", exc_info=True)
+    ctx["loads"] = fuel_lab.carb_load_days(ctx["race"], kg)
+    return ctx
+
+
+def _session_fuels(entries, is_past, ds, ctx):
+    """Before/during/after numbers for each real session on a day."""
+    import fuel_lab
+    out = []
+    for e in entries:
+        if _DAY_RANK.get(e.get("day_type"), 0) < 1 or (e.get("status") == "planned" and is_past):
+            continue
+        at = e.get("activity_type")
+        sport = fuel_lab.SPORT_OF.get(at, "other")
+        title = (e.get("title") or "").lower()
+        indoor = sport in ("burn", "strength") or (at or "").startswith("Virtual") or \
+            any(w in title for w in fuel_lab.INDOOR_HINTS)
+        temp = ctx["temps"].get(ds)
+        sweat = fuel_lab.personal_sweat(ctx["sweat"], 72 if indoor else temp)
+        sf = fuel_lab.session_fuel(fuel_lab.entry_minutes(e), e["day_type"], sport, temp, ctx["kg"],
+                                   sweat, ctx["gut_cap"], indoor)
+        sf.update(title=e.get("title") or at or "Session", status=e.get("status"))
+        out.append(sf)
+    return out
+
+
+def _with_fuel_lab(day_plan, entries, is_past, ctx):
+    """Add session fuel, and swap in carb-load / race-day targets around the goal race."""
+    import fuel_lab
+    from fuel import macros_for_day
+    ds = day_plan["date"]
+    try:
+        day_plan["session_fuel"] = _session_fuels(entries, is_past, ds, ctx)
+    except Exception:  # noqa: BLE001
+        log.warning("session fuel failed for %s", ds, exc_info=True)
+        day_plan["session_fuel"] = []
+    race = ctx.get("race")
+    if race and race.get("date") == ds:
+        if fuel_lab.race_miles(race.get("distance")) >= 13:
+            day_plan["macros"] = macros_for_day(0, "long")
+        day_plan["timing"] = fuel_lab.RACE_TIMING
+        day_plan["race_day"] = {"name": race.get("name") or "Race", "distance": race.get("distance")}
+    elif ds in ctx.get("loads", {}):
+        day_plan = fuel_lab.apply_carb_load(day_plan, ctx["loads"][ds])
+    return day_plan
+
+
+def _save_fuel_targets(days):
+    import fuel_lab
+    try:
+        conn = _fuel_conn()
+        try:
+            fuel_lab.save_targets(conn, days)
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001
+        log.warning("couldn't save fuel targets", exc_info=True)
 
 
 def _peloton_for_open_day(days_so_far, entries_by_date, d, offset):
@@ -1470,6 +1576,270 @@ def api_meals():
         return jsonify({"error": "meals.json not found — add it to your Stride folder"}), 404
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+
+
+# ── Food log, Fuel lab, race fuel, recovery window (fuel_lab.py) ─────────────
+_GARMIN_AS_STRAVA = {"running": "Run", "treadmill_running": "Run", "trail_running": "Run", "track_running": "Run",
+                     "cycling": "Ride", "road_biking": "Ride", "indoor_cycling": "Ride", "virtual_ride": "Ride",
+                     "strength_training": "WeightTraining", "hiit": "HighIntensityIntervalTraining",
+                     "indoor_cardio": "HighIntensityIntervalTraining", "bootcamp": "HighIntensityIntervalTraining"}
+
+
+def _json_file(name):
+    try:
+        with open(os.path.join(HERE, name)) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def _meal_catalog():
+    import fuel_lab
+    hit = cache_get("meal_catalog")
+    if hit is None:
+        hit = fuel_lab.catalog(_json_file("meals.json"), _json_file("recovery_meals.json"))
+        cache_set("meal_catalog", hit)
+    return hit
+
+
+def _fuel_target(conn, ds):
+    """The day's macro targets: saved by the last plan build, else built now."""
+    import fuel_lab
+    row = conn.execute("SELECT * FROM fuel_targets WHERE date=?", (ds,)).fetchone()
+    if row is None:
+        days, _, _ = build_plan_days(with_peloton=False)
+        d = next((x for x in days if x["date"] == ds), None)
+        if not d:
+            return None, None, None
+        return fuel_lab.targets_from_macros(d["macros"]), d.get("effective_type"), (d.get("timing") or {}).get("label")
+    return {k: round(row[k] or 0) for k in fuel_lab.MACRO_KEYS}, row["day_type"], row["label"]
+
+
+def _day_arg():
+    ds = request.args.get("date") or datetime.now().strftime("%Y-%m-%d")
+    datetime.strptime(ds, "%Y-%m-%d")
+    return ds
+
+
+@app.route("/api/food/day")
+def api_food_day():
+    """Food logged for a day against its targets, what's left, and meals that fit it."""
+    if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
+    import fuel_lab
+    try:
+        ds = _day_arg()
+    except ValueError:
+        return jsonify({"error": "date must be YYYY-MM-DD"}), 400
+    try:
+        now = _feature_now()
+        conn = _fuel_conn()
+        try:
+            target, day_type, label = _fuel_target(conn, ds)
+            entries = fuel_lab.food_for(conn, ds)
+        finally:
+            conn.close()
+        eaten = fuel_lab.totals(entries)
+        out = {"date": ds, "is_today": ds == now.strftime("%Y-%m-%d"), "day_type": day_type, "label": label,
+               "target": target, "eaten": eaten, "entries": entries, "slots": fuel_lab.SLOT_LABEL}
+        if target:
+            left = fuel_lab.remaining(target, eaten)
+            out.update(left=left, progress=fuel_lab.progress(target, eaten))
+            if out["is_today"]:
+                out["suggest"] = fuel_lab.suggest(_meal_catalog(), left, now.hour)
+        return jsonify(out)
+    except Exception as e:
+        return api_error(e)
+
+
+@app.route("/api/food/log", methods=["POST"])
+def api_food_log():
+    """Log a food: {name, cal?, protein?, carbs?, fat?, servings?, slot?, date?}."""
+    if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
+    import fuel_lab
+    try:
+        entry = fuel_lab.clean_entry(request.get_json(silent=True) or {})
+    except (TypeError, ValueError) as e:
+        return jsonify({"error": str(e) if str(e) and "could not convert" not in str(e) else "Numbers only for calories and macros"}), 400
+    now = datetime.now()
+    conn = _fuel_conn()
+    try:
+        row = fuel_lab.add_food(conn, entry, entry["date"] or now.strftime("%Y-%m-%d"), now)
+    finally:
+        conn.close()
+    return jsonify({"ok": True, "entry": row})
+
+
+@app.route("/api/food/log/<int:row_id>", methods=["DELETE"])
+def api_food_delete(row_id):
+    if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
+    import fuel_lab
+    conn = _fuel_conn()
+    try:
+        ok = fuel_lab.delete_row(conn, "food_log", row_id)
+    finally:
+        conn.close()
+    return (jsonify({"ok": True}), 200) if ok else (jsonify({"error": "not found"}), 404)
+
+
+@app.route("/api/food/foods")
+def api_food_foods():
+    """What the Log food sheet offers: recent foods and every meal in your meal plans."""
+    if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
+    import fuel_lab
+    conn = _fuel_conn()
+    try:
+        recent = fuel_lab.recent_foods(conn)
+    finally:
+        conn.close()
+    return jsonify({"recent": recent, "meals": _meal_catalog(), "slots": fuel_lab.SLOT_LABEL})
+
+
+@app.route("/api/food/trend")
+def api_food_trend():
+    """Eaten vs target for the last N days (default 28) and how consistent it's been."""
+    if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
+    import fuel_lab
+    try:
+        days = max(7, min(int(request.args.get("days", 28)), 90))
+    except ValueError:
+        days = 28
+    conn = _fuel_conn()
+    try:
+        return jsonify(fuel_lab.trend(conn, datetime.now().date(), days))
+    finally:
+        conn.close()
+
+
+def _lab_collection(kind):
+    """GET list / POST add for sweat tests and gut-training logs."""
+    if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
+    import fuel_lab
+    today = datetime.now().date()
+    conn = _fuel_conn()
+    try:
+        if request.method == "POST":
+            try:
+                add = fuel_lab.add_sweat if kind == "sweat" else fuel_lab.add_gut
+                row = add(conn, request.get_json(silent=True) or {}, today)
+            except (TypeError, ValueError) as e:
+                msg = str(e)
+                return jsonify({"error": msg if msg and "could not convert" not in msg and "invalid literal" not in msg
+                                else "Fill in every number"}), 400
+            return jsonify({"ok": True, "entry": row})
+        if kind == "sweat":
+            tests = fuel_lab.sweat_tests(conn)
+            temps = _fuel_temps()
+            today_temp = temps.get(today.isoformat())
+            p = fuel_lab.personal_sweat(tests, today_temp)
+            return jsonify({"tests": tests, "today_temp_f": today_temp,
+                            "rate_l_hr": p[0] if p else None, "basis": p[1] if p else None,
+                            "estimate_l_hr": fuel_lab.estimated_sweat_l_hr(today_temp)})
+        return jsonify(fuel_lab.gut_status(fuel_lab.gut_logs(conn), today))
+    finally:
+        conn.close()
+
+
+@app.route("/api/fuel/sweat", methods=["GET", "POST"])
+def api_fuel_sweat():
+    """Sweat-rate tests: {date?, minutes, pre_lbs, post_lbs, fluid_oz, urine_oz?, temp_f?, sport?, note?}."""
+    return _lab_collection("sweat")
+
+
+@app.route("/api/fuel/gut", methods=["GET", "POST"])
+def api_fuel_gut():
+    """Gut-training log: {date?, minutes, carbs_g, gi (1-5), note?}."""
+    return _lab_collection("gut")
+
+
+@app.route("/api/fuel/<kind>/<int:row_id>", methods=["DELETE"])
+def api_fuel_lab_delete(kind, row_id):
+    if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
+    import fuel_lab
+    table = {"sweat": "sweat_tests", "gut": "gut_log"}.get(kind)
+    if not table:
+        return jsonify({"error": "not found"}), 404
+    conn = _fuel_conn()
+    try:
+        ok = fuel_lab.delete_row(conn, table, row_id)
+    finally:
+        conn.close()
+    return (jsonify({"ok": True}), 200) if ok else (jsonify({"error": "not found"}), 404)
+
+
+@app.route("/api/fuel/race")
+def api_fuel_race():
+    """Race fuel for the goal race: carb-load days, breakfast and an in-race gel schedule."""
+    if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
+    import fuel_lab
+    try:
+        race = _goal_race()
+        if not race:
+            return jsonify({"plan": None})
+        today = datetime.now().date()
+        kg = float(_read_env("ATHLETE_WEIGHT_LBS", "185")) * fuel_lab.LB_TO_KG
+        finish = None
+        try:
+            pred = api_race_predictions().get_json() or {}
+            finish = (pred.get("race") or {}).get("time_s")
+        except Exception:  # noqa: BLE001 - plan from a 10:00/mi guess instead
+            log.warning("race fuel: no prediction", exc_info=True)
+        conn = _fuel_conn()
+        try:
+            gut = fuel_lab.gut_status(fuel_lab.gut_logs(conn), today)["capacity_g_hr"]
+            sweat = fuel_lab.personal_sweat(fuel_lab.sweat_tests(conn), 60)
+        finally:
+            conn.close()
+        return jsonify({"plan": fuel_lab.race_plan(race, kg, today, finish, gut, sweat)})
+    except Exception as e:
+        return api_error(e)
+
+
+@app.route("/api/fuel/recovery")
+def api_fuel_recovery():
+    """The recovery window after a workout that finished in the last 2 hours:
+    targets from the session itself and recovery meals that fit. {active: false} otherwise."""
+    if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
+    import fuel
+    try:
+        now = _feature_now()
+        conn = _fuel_conn()
+        try:
+            rows = [dict(r) for r in conn.execute(
+                "SELECT start_local, type_key, name, duration_s, distance_m, avg_hr FROM garmin_activities "
+                "WHERE date >= ? ORDER BY start_local DESC LIMIT 6", ((now - timedelta(days=1)).strftime("%Y-%m-%d"),))]
+            act = end = None
+            for r in rows:
+                try:
+                    start = datetime.fromisoformat(r["start_local"])
+                except (TypeError, ValueError):
+                    continue
+                fin = start + timedelta(seconds=r["duration_s"] or 0)
+                if (r["type_key"] or "") in ("walking", "hiking", "casual_walking") or (r["duration_s"] or 0) < 20 * 60:
+                    continue
+                if timedelta(0) <= now - fin <= timedelta(minutes=120):
+                    act, end = r, fin
+                break   # only the latest real workout counts
+            if not act:
+                return jsonify({"active": False})
+            logged = conn.execute("SELECT name, protein, carbs FROM food_log WHERE logged_at >= ? ORDER BY logged_at",
+                                  (end.isoformat(timespec="seconds"),)).fetchall()
+        finally:
+            conn.close()
+        at = _GARMIN_AS_STRAVA.get(act["type_key"] or "", "Workout")
+        weight = float(_read_env("ATHLETE_WEIGHT_LBS", "185"))
+        rec = fuel.post_run_nutrition(weight, (act["distance_m"] or 0) / 1609.344, int(act["duration_s"] or 0),
+                                      (now - end).total_seconds() / 60, act["avg_hr"], at)
+        meals = ((_json_file("recovery_meals.json") or {}).get("meals")) or []
+        ranked = sorted(meals, key=lambda m: -fuel.score_recovery_meal(m, rec["targets"], rec["urgency"],
+                                                                     rec["is_long_run"], rec["is_strength"]))[:3]
+        got = {"protein": sum(r["protein"] or 0 for r in logged), "carbs": sum(r["carbs"] or 0 for r in logged)}
+        return jsonify({"active": True, "activity": {"name": act["name"], "type": act["type_key"],
+                                                     "minutes": round((act["duration_s"] or 0) / 60),
+                                                     "ended": end.strftime("%H:%M")},
+                        **rec, "meals": ranked, "logged": got,
+                        "done": got["protein"] >= rec["targets"]["protein_g"] * 0.75})
+    except Exception as e:
+        return api_error(e)
 
 
 @app.route("/api/weight/history", methods=["GET","POST"])

@@ -8,6 +8,8 @@ import { openRun } from "./run-detail.js";
 import { sessionRow, droppedBanner } from "./plan-ui.js";
 import { weatherCard } from "./weather.js";
 import { bedtimeCard } from "./bedtime.js";
+import { progressBars, kcalHero, suggestions, openLogSheet } from "./food.js";
+import { sessionFuel, recoveryCard } from "./lab.js";
 
 const CALL = {
   go:     { label: "Go",      pill: "pill--good", note: "Recovered. Train as planned." },
@@ -33,8 +35,9 @@ export async function mount(root) {
     recent: card("Recent runs", { icon: "run", color: "var(--s-run)", aside: h("a.link-btn", { href: "#runs" }, "All runs", icon("chevron")) }, skeleton(3, 40)),
     weather: weatherCard(),   // fills itself in (weather.js)
     bedtime: bedtimeCard(),   // hidden until the evening (bedtime.js)
+    recovery: recoveryCard(), // hidden unless a workout just finished (lab.js)
   };
-  clear(root, slots.rings, h("div.stack.span-5", slots.coach, slots.bedtime), slots.plan, h("div.stack.span-5", slots.weather, slots.fuel),
+  clear(root, slots.rings, h("div.stack.span-5", slots.coach, slots.bedtime), slots.plan, h("div.stack.span-5", slots.recovery, slots.weather, slots.fuel),
     slots.vitals, h("div.stack.span-7", slots.week, slots.recent));
 
   const rec = api("/api/recovery/today");
@@ -53,8 +56,10 @@ export async function mount(root) {
   Promise.all([week, api("/api/training/volume?weeks=2"), api("/api/hr/zones?weeks=1").catch(() => null)])
     .then(([w, v, z]) => renderWeek(slots.week, w, v, z))
     .catch((e) => replaceBody(slots.week, errorState(e)));
-  api("/api/fuel/plan", { ttl: 300000 }).then((f) => renderFuel(slots.fuel, f))
+  const loadFuel = () => Promise.all([api("/api/fuel/plan", { ttl: 300000 }), api(`/api/food/day?date=${todayISO()}`, { fresh: true }).catch(() => null)])
+    .then(([f, food]) => renderFuel(slots.fuel, f, food, loadFuel))
     .catch((e) => replaceBody(slots.fuel, errorState(e)));
+  loadFuel();
   api("/api/runs", { ttl: 300000 }).then((f) => renderRecent(slots.recent, f))
     .catch((e) => replaceBody(slots.recent, errorState(e)));
 }
@@ -258,21 +263,36 @@ function renderPlan(el, w, root) {
 }
 
 // ── Fuel ─────────────────────────────────────────────────────────────────
-function renderFuel(el, f) {
+function renderFuel(el, f, food, reload) {
   const d = (f.days || []).find((x) => x.is_today);
   if (!d) return replaceBody(el, emptyState("No fuel plan for today."));
+  const t = d.timing || {};
+  const typePill = h("span.pill", { class: `dtype-${d.effective_type || d.day_type}`, style: { background: "color-mix(in srgb, var(--c) 14%, transparent)", color: "var(--text)" } },
+    h("span.dot"), t.label || d.display_type);
+  const logBtn = h("button.btn.btn--small", { type: "button", onclick: () => openLogSheet({ onDone: reload }) }, icon("plus"), "Log food");
+  // Once anything is logged: eaten vs target, what's left and what to eat next
+  if (food && food.target && (food.entries || []).length) {
+    return replaceBody(el,
+      kcalHero(food),
+      progressBars(food),
+      suggestions(food, reload, { limit: 2, compact: true }),
+      sessionFuel(d.session_fuel, { compact: true }),
+      h("div", { style: { display: "flex", gap: "8px", alignItems: "center", marginTop: "12px", flexWrap: "wrap" } }, logBtn, typePill));
+  }
+  return renderTargets(el, d, t, typePill, logBtn);
+}
+
+function renderTargets(el, d, t, typePill, logBtn) {
   const m = d.macros || {};
   const kcal = (g, per) => g * per;
   const total = (m.carbs_g || 0) * 4 + (m.protein_g || 0) * 4 + (m.fat_g || 0) * 9 || 1;
   const row = (k, g, per, c) => h("div.macro", h("span.macro__label", k),
     h("div.macro__bar", h("span", { style: { width: Math.round((kcal(g, per) / total) * 100) + "%" }, vars: { "--c": c } })),
     h("span.macro__value", g, h("small.sub", { style: { fontSize: "11px" } }, " g")));
-  const t = d.timing || {};
   replaceBody(el,
     h("div.hero-row", { style: { marginBottom: "14px" } },
       h("div.big.num", (m.calories || 0).toLocaleString(), h("small", "kcal")),
-      h("span.pill", { class: `dtype-${d.effective_type || d.day_type}`, style: { background: "color-mix(in srgb, var(--c) 14%, transparent)", color: "var(--text)" } },
-        h("span.dot"), t.label || d.display_type)),
+      typePill),
     h("div.macros",
       row("Carbs", m.carbs_g || 0, 4, "var(--fuel)"),
       row("Protein", m.protein_g || 0, 4, "var(--heart)"),
@@ -281,7 +301,9 @@ function renderFuel(el, f) {
     t.pre || t.post ? h("details", { style: { marginTop: "10px", fontSize: "13.5px" } },
       h("summary.link-btn", { style: { cursor: "pointer" } }, "Before, during and after"),
       h("div.timing", { style: { marginTop: "10px" } },
-        [["Before", t.pre], ["During", t.during], ["After", t.post]].map(([k, v]) => v ? h("div.inset", h("div.timing__label", k), h("p", v)) : null))) : null);
+        [["Before", t.pre], ["During", t.during], ["After", t.post]].map(([k, v]) => v ? h("div.inset", h("div.timing__label", k), h("p", v)) : null))) : null,
+    sessionFuel(d.session_fuel, { compact: true }),
+    h("div", { style: { marginTop: "12px" } }, logBtn));
 }
 
 // ── Vitals ───────────────────────────────────────────────────────────────
