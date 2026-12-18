@@ -34,6 +34,14 @@ RUNNA_MIN_PER_MI = 10.5          # same estimate the Train week uses for Runna r
 MACRO_KEYS = ("cal", "protein", "carbs", "fat")
 
 
+def iso_day(value) -> str:
+    """A YYYY-MM-DD date string, or ValueError (fromisoformat alone also takes "20261218")."""
+    v = str(value or "")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        raise ValueError("date must be YYYY-MM-DD")
+    return date.fromisoformat(v).isoformat()
+
+
 def _r(x, step=5):
     """Round to a friendly step (5 g, 50 ml...)."""
     return int(step * round(float(x) / step))
@@ -107,22 +115,32 @@ def _slot_match(meal: dict, slot: str) -> bool:
     return bool(words) and any(w in t for w in words)
 
 
+def normalize_meal(m: dict) -> dict | None:
+    """A meal with cal/protein/carbs/fat as numbers (p/c/f and calories accepted),
+    other fields (urgency, prep, flags) kept. None without protein and carbs."""
+    try:
+        p, c = float(m.get("protein", m.get("p"))), float(m.get("carbs", m.get("c")))
+        f = float(m.get("fat", m.get("f")) or 0)
+        cal = float(m.get("cal") or m.get("calories") or 4 * p + 4 * c + 9 * f)
+    except (TypeError, ValueError):
+        return None
+    if not (m.get("name") or "").strip():
+        return None
+    return {**m, "name": m["name"].strip(), "protein": round(p), "carbs": round(c), "fat": round(f), "cal": round(cal)}
+
+
 def catalog(meals_json: dict | None, recovery_json: dict | None = None) -> list[dict]:
     """Every meal in meals.json (all plans) and recovery_meals.json, deduped by
     name, with the macro fields normalised to cal/protein/carbs/fat."""
     found, seen = [], set()
 
     def add(m, src):
-        name = (m.get("name") or "").strip()
-        if not name or name.lower() in seen:
+        n = normalize_meal(m) if isinstance(m, dict) else None
+        if not n or n["name"].lower() in seen:
             return
-        p, c, f = m.get("protein", m.get("p")), m.get("carbs", m.get("c")), m.get("fat", m.get("f"))
-        if p is None or c is None:
-            return
-        cal = m.get("cal") or round(4 * p + 4 * c + 9 * (f or 0))
-        seen.add(name.lower())
-        found.append({"name": name, "type": m.get("type") or "", "cal": round(cal), "protein": round(p),
-                      "carbs": round(c), "fat": round(f or 0), "desc": m.get("desc") or "", "source": src,
+        seen.add(n["name"].lower())
+        found.append({"name": n["name"], "type": m.get("type") or "", "cal": n["cal"], "protein": n["protein"],
+                      "carbs": n["carbs"], "fat": n["fat"], "desc": m.get("desc") or "", "source": src,
                       "tags": list(m.get("tags") or [])})
 
     for plan in ((meals_json or {}).get("plans") or {}).values():
@@ -200,7 +218,7 @@ def clean_entry(data: dict) -> dict:
     slot = str(data.get("slot") or "").lower()
     out["slot"] = slot if slot in SLOTS else None
     d = str(data.get("date") or "")
-    out["date"] = date.fromisoformat(d).isoformat() if d else None
+    out["date"] = iso_day(d) if d else None
     return out
 
 
@@ -249,6 +267,17 @@ def personal_sweat(tests: list[dict], temp_f: float | None) -> tuple[float, str]
     return round(mean(t["sweat_l_hr"] for t in good), 2), f"your {len(good)} test{'s' if len(good) > 1 else ''}"
 
 
+SPORT_SWEAT = {"strength": 0.55, "burn": 0.85}
+
+
+def sport_sweat(sweat: tuple[float, str] | None, sport: str) -> tuple[float, str] | None:
+    """Sweat tests are runs; scale them down for lifting and classes."""
+    k = SPORT_SWEAT.get(sport)
+    if not sweat or not k:
+        return sweat
+    return round(sweat[0] * k, 2), f"{sweat[1]}, scaled for {sport}"
+
+
 def sweat_rate_l_hr(pre_lbs: float, post_lbs: float, fluid_oz: float, minutes: float, urine_oz: float = 0) -> float:
     """Sweat rate from a weigh-in test: weight lost plus what you drank, minus
     any bathroom stop, per hour."""
@@ -260,12 +289,12 @@ def sweat_rate_l_hr(pre_lbs: float, post_lbs: float, fluid_oz: float, minutes: f
 
 def carbs_per_hour(minutes: int, intensity: str, sport: str) -> int:
     """Target carbs per hour during a session (before any gut cap)."""
-    if sport == "strength":
-        return 20 if minutes >= 75 else 0
-    if minutes < 45:
+    if sport in ("strength", "burn"):
+        return 20 if minutes >= 75 else 0      # classes and lifting run on the last meal
+    if minutes < 60:
         return 0
     if minutes < 75:
-        return 30 if intensity == "hard" else 0
+        return 30 if intensity in ("hard", "long") else 0
     if minutes <= 150:
         return {"easy": 30, "moderate": 45}.get(intensity, 60)
     return 60 if intensity in ("easy", "moderate") else 80
@@ -325,6 +354,8 @@ def session_fuel(minutes: int, intensity: str, sport: str = "run", temp_f: float
     g_hr = _r(g_hr, 5)
     fuel_minutes = max(0, minutes - 20) if g_hr else 0     # first gel ~20 min in
     carbs_total = _r(g_hr * fuel_minutes / 60, 5) if g_hr else 0
+    if carbs_total < GEL_G / 2:                            # not worth carrying anything
+        g_hr = carbs_total = 0
     gels = math.ceil(carbs_total / GEL_G) if carbs_total else 0
     every = round(60 / (g_hr / GEL_G)) if g_hr else None
 
@@ -343,24 +374,25 @@ def session_fuel(minutes: int, intensity: str, sport: str = "run", temp_f: float
 
     # Before
     pre = []
-    big = minutes >= 75 or intensity in ("hard", "long")
+    endurance = sport not in ("strength", "burn")
+    big = minutes >= 75 or (endurance and intensity in ("hard", "long") and minutes >= 45)
     if big:
         pre.append({"when": "2–3 h before", "carbs_g": _r(weight_kg * (1.5 if intensity == "long" or minutes >= 90 else 1.0), 5),
                     "text": "a low-fibre, low-fat carb meal"})
         pre.append({"when": "15–30 min before", "carbs_g": GEL_G if intensity in ("hard", "long") else 15,
                     "text": "a gel, banana or sports drink"})
-    elif minutes >= 45 and sport != "strength":
-        pre.append({"when": "30–60 min before", "carbs_g": 20, "text": "optional: a banana or toast if it's been 3+ hours since you ate"})
-    elif sport == "strength":
+    elif not endurance:
         pre.append({"when": "1–2 h before", "carbs_g": _r(weight_kg * 0.5, 5), "text": "with 25–30 g protein"})
+    elif minutes >= 45:
+        pre.append({"when": "30–60 min before", "carbs_g": 20, "text": "optional: a banana or toast if it's been 3+ hours since you ate"})
 
     # After: protein ~0.4 g/kg; carbs scale with how much glycogen was used
     carb_k = {"long": 1.2, "hard": 1.0, "moderate": 0.8}.get(intensity, 0.5)
-    if sport == "strength":
+    if not endurance:
         carb_k = 0.6
     post = {"within": "30 min" if intensity in ("hard", "long") else "1 h",
             "protein_g": _r(max(30, weight_kg * 0.4), 5), "carbs_g": _r(weight_kg * carb_k, 5),
-            "fluid_ml": _r(max(0, loss_pct) / 100 * weight_kg * 1500, 50) if loss_pct > 0.5 else 0}
+            "fluid_ml": _r(loss_pct / 100 * weight_kg * 1500, 50) if loss_pct >= 1 else 0}   # 1.5 L per kg lost
 
     return {
         "minutes": minutes, "intensity": intensity, "sport": sport, "indoor": indoor,
@@ -582,7 +614,7 @@ def recent_foods(conn, limit: int = 12) -> list[dict]:
         "SELECT name, cal, protein, carbs, fat, slot, logged_at FROM food_log ORDER BY logged_at DESC LIMIT 300"))
     seen = {}
     for r in rows:   # newest first, so the first copy of a food has its latest macros
-        m = re.search(r" ×([\d.]+)$", r["name"])
+        m = re.search(r" ×(\d+(?:\.\d+)?)$", r["name"])
         if m:
             s = float(m.group(1)) or 1
             r = {**r, "name": r["name"][:m.start()],
@@ -660,8 +692,7 @@ def add_sweat(conn, data: dict, today: date) -> dict:
     temp = None if temp in (None, "") else float(temp)
     if temp is not None and not (math.isfinite(temp) and -20 <= temp <= 120):
         raise ValueError("temperature looks wrong")
-    d = str(data.get("date") or today.isoformat())
-    date.fromisoformat(d)
+    d = iso_day(data.get("date") or today.isoformat())
     rate = sweat_rate_l_hr(vals["pre_lbs"], vals["post_lbs"], vals["fluid_oz"], vals["minutes"], vals["urine_oz"])
     cur = conn.execute("INSERT INTO sweat_tests (date, minutes, pre_lbs, post_lbs, fluid_oz, urine_oz, temp_f, sport, "
                        "sweat_l_hr, note) VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -683,8 +714,7 @@ def add_gut(conn, data: dict, today: date) -> dict:
         raise ValueError("carbs looks wrong")
     if not 1 <= gi <= 5:
         raise ValueError("Rate your gut 1 to 5")
-    d = str(data.get("date") or today.isoformat())
-    date.fromisoformat(d)
+    d = iso_day(data.get("date") or today.isoformat())
     cur = conn.execute("INSERT INTO gut_log (date, minutes, carbs_g, gi, note) VALUES (?,?,?,?,?)",
                        (d, minutes, carbs, gi, str(data.get("note") or "")[:200]))
     conn.commit()

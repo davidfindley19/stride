@@ -49,15 +49,14 @@ export function foodCard(date, { onChange, cls = "span-12" } = {}) {
 
 async function load(el, date, onChange) {
   const head = el.querySelector(".card__head");
+  head.querySelector(".card__aside")?.remove();
+  if (date > todayISO()) return clear(el, head, emptyState("You can log food for today and earlier days."));
   let d;
   try { d = await api(`/api/food/day?date=${date}`, { fresh: true }); }
   catch (e) { clear(el, head, errorState(e, () => load(el, date, onChange))); return; }
   const refresh = () => { load(el, date, onChange); if (onChange) onChange(); };
-  const future = date > todayISO();
-  const aside = h("div.card__aside", future ? null : h("button.btn.btn--small", { type: "button", onclick: () => openLogSheet({ date, onDone: refresh }) }, icon("plus"), "Log food"));
   head.querySelector(".card__aside")?.remove();
-  head.appendChild(aside);
-  if (future) return clear(el, head, emptyState("You can log food for today and earlier days."));
+  head.appendChild(h("div.card__aside", h("button.btn.btn--small", { type: "button", onclick: () => openLogSheet({ date, onDone: refresh }) }, icon("plus"), "Log food")));
   if (!d.target) return clear(el, head, emptyState("No targets for this day."));
 
   const entries = d.entries || [];

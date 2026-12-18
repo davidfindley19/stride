@@ -1366,7 +1366,8 @@ def build_plan_days(with_peloton=True):
         })
         day_plan = _with_fuel_lab(day_plan, entries, is_past, fctx)
         days.append(day_plan)
-    _save_fuel_targets([d for d in days if not d["is_future"]])
+    if with_peloton:   # without the Peloton pick an open day's targets are rest-day ones
+        _save_fuel_targets([d for d in days if not d["is_future"]])
     return days, weight_lbs, runna_status
 
 
@@ -1432,7 +1433,7 @@ def _session_fuels(entries, is_past, ds, ctx):
         indoor = sport in ("burn", "strength") or (at or "").startswith("Virtual") or \
             any(w in title for w in fuel_lab.INDOOR_HINTS)
         temp = ctx["temps"].get(ds)
-        sweat = fuel_lab.personal_sweat(ctx["sweat"], 72 if indoor else temp)
+        sweat = fuel_lab.sport_sweat(fuel_lab.personal_sweat(ctx["sweat"], 72 if indoor else temp), sport)
         sf = fuel_lab.session_fuel(fuel_lab.entry_minutes(e), e["day_type"], sport, temp, ctx["kg"],
                                    sweat, ctx["gut_cap"], indoor)
         sf.update(title=e.get("title") or at or "Session", status=e.get("status"))
@@ -1607,12 +1608,24 @@ def _fuel_target(conn, ds):
     import fuel_lab
     row = conn.execute("SELECT * FROM fuel_targets WHERE date=?", (ds,)).fetchone()
     if row is None:
-        days, _, _ = build_plan_days(with_peloton=False)
+        if ds > datetime.now().strftime("%Y-%m-%d"):
+            return None, None, None      # nothing to log against yet
+        days, _, _ = build_plan_days(with_peloton=True)
         d = next((x for x in days if x["date"] == ds), None)
         if not d:
             return None, None, None
         return fuel_lab.targets_from_macros(d["macros"]), d.get("effective_type"), (d.get("timing") or {}).get("label")
     return {k: round(row[k] or 0) for k in fuel_lab.MACRO_KEYS}, row["day_type"], row["label"]
+
+
+def _json_body():
+    """The request's JSON object; anything else (a list, a string) is a 400."""
+    data = request.get_json(silent=True)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError("Send a JSON object")
+    return data
 
 
 def _day_arg():
@@ -1657,7 +1670,7 @@ def api_food_log():
     if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
     import fuel_lab
     try:
-        entry = fuel_lab.clean_entry(request.get_json(silent=True) or {})
+        entry = fuel_lab.clean_entry(_json_body())
     except (TypeError, ValueError) as e:
         return jsonify({"error": str(e) if str(e) and "could not convert" not in str(e) else "Numbers only for calories and macros"}), 400
     now = datetime.now()
@@ -1720,7 +1733,7 @@ def _lab_collection(kind):
         if request.method == "POST":
             try:
                 add = fuel_lab.add_sweat if kind == "sweat" else fuel_lab.add_gut
-                row = add(conn, request.get_json(silent=True) or {}, today)
+                row = add(conn, _json_body(), today)
             except (TypeError, ValueError) as e:
                 msg = str(e)
                 return jsonify({"error": msg if msg and "could not convert" not in msg and "invalid literal" not in msg
@@ -1829,7 +1842,9 @@ def api_fuel_recovery():
         weight = float(_read_env("ATHLETE_WEIGHT_LBS", "185"))
         rec = fuel.post_run_nutrition(weight, (act["distance_m"] or 0) / 1609.344, int(act["duration_s"] or 0),
                                       (now - end).total_seconds() / 60, act["avg_hr"], at)
-        meals = ((_json_file("recovery_meals.json") or {}).get("meals")) or \
+        import fuel_lab
+        raw = ((_json_file("recovery_meals.json") or {}).get("meals")) or []
+        meals = [m for m in (fuel_lab.normalize_meal(x) for x in raw if isinstance(x, dict)) if m] or \
             [m for m in _meal_catalog() if re.search(r"recovery|post", m["type"], re.I)]
         ranked = sorted(meals, key=lambda m: -fuel.score_recovery_meal(m, rec["targets"], rec["urgency"],
                                                                      rec["is_long_run"], rec["is_strength"]))[:3]

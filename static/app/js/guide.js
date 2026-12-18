@@ -193,9 +193,9 @@ export const GUIDE = {
     title: "Session fuel",
     body: [
       "Numbers for fuelling each session, from how long it is, how hard it is, the forecast and your own data.",
-      ["Carbs during: none under ~45 min, 30–60 g per hour up to 2½ hours, and up to 90 g/h beyond that if your gut is trained. Over 60 g/h is capped at 10 g/h above what you've logged in gut training.",
+      ["Carbs during: none under an hour (75 minutes for classes and lifting), 30–60 g per hour up to 2½ hours, and up to 90 g/h beyond that if your gut is trained. Over 60 g/h is capped at 10 g/h above what you've logged in gut training.",
         "Fluid: about 70% of your sweat rate, up to 900 ml an hour. Sodium is added for sessions over 90 minutes or in the heat (~900 mg per litre of sweat).",
-        "Before: 1–1.5 g of carbs per kg 2–3 hours ahead of long or hard sessions, plus a gel just before.",
+        "Before: 1–1.5 g of carbs per kg 2–3 hours ahead of long or hard runs and rides, plus a gel just before. Classes and lifting get a lighter snack with protein.",
         "After: about 0.4 g of protein per kg, and 0.5–1.2 g of carbs per kg depending on how much glycogen the session used."],
       "Indoor sessions (treadmill, Zwift, classes) are treated as warm, because trainers have no breeze.",
     ],

@@ -17,7 +17,9 @@ def test_short_easy_session_needs_nothing_during():
 
 def test_carbs_scale_with_duration_and_effort():
     assert fl.carbs_per_hour(60, "easy", "run") == 0
+    assert fl.carbs_per_hour(50, "hard", "run") == 0
     assert fl.carbs_per_hour(60, "hard", "run") == 30
+    assert fl.carbs_per_hour(45, "hard", "burn") == 0
     assert fl.carbs_per_hour(100, "easy", "run") == 30
     assert fl.carbs_per_hour(100, "long", "run") == 60
     assert fl.carbs_per_hour(180, "long", "run") == 80
@@ -33,6 +35,15 @@ def test_long_run_numbers():
     assert s["sodium_mg_hr"] == 500
     assert s["pre"][0]["carbs_g"] == 125                        # 1.5 g/kg
     assert s["post"]["protein_g"] == 35 and s["post"]["carbs_g"] == 100
+
+
+def test_short_hard_class_stays_light():
+    s = fl.session_fuel(45, "hard", "burn", weight_kg=102, indoor=True)
+    assert s["carbs_g_hr"] == 0 and s["gels"] == 0
+    assert len(s["pre"]) == 1 and s["pre"][0]["carbs_g"] == 50          # 0.5 g/kg with protein
+    assert s["post"]["carbs_g"] == 60 and s["post"]["fluid_ml"] == 0
+    tempo = fl.session_fuel(50, "hard", "run", weight_kg=84)
+    assert tempo["carbs_g_hr"] == 0 and tempo["pre"][0]["carbs_g"] == 85   # a real pre-run meal
 
 
 def test_gut_capacity_caps_high_carb_targets():
@@ -238,8 +249,9 @@ def test_plan_days_get_session_fuel_and_carb_load(authed, monkeypatch, tmp_path)
     monkeypatch.setattr(stride, "fetch_all_runs", lambda: [])
     monkeypatch.setattr(stride, "fetch_runna_events", lambda now, **k: ([{"date": tomorrow, "title": "Long Run 10 mi",
                                                                           "day_type": "long", "miles": 10.0}], "ok"))
+    monkeypatch.setattr(stride, "_peloton_for_open_day", lambda *a: None)
     with stride.app.test_request_context():
-        days, _, _ = stride.build_plan_days(with_peloton=False)
+        days, _, _ = stride.build_plan_days(with_peloton=True)
     tm = next(d for d in days if d["date"] == tomorrow)
     sf = tm["session_fuel"][0]
     assert sf["title"] == "Long Run 10 mi" and sf["minutes"] == 105 and sf["carbs_g_hr"] == 60
@@ -282,3 +294,44 @@ def test_recovery_window(authed, monkeypatch):
     assert r["targets"]["protein_g"] > 0 and r["activity"]["ended"] == "09:50" and not r["done"]
     monkeypatch.setattr(stride, "_feature_now", lambda: datetime(2026, 12, 18, 12, 30))
     assert c.get("/api/fuel/recovery").get_json() == {"active": False}
+
+
+def test_review_edge_cases(authed):
+    stride, c = authed
+    # Non-object JSON bodies are 400s, not 500s
+    assert c.post("/api/food/log", json=["x"]).status_code == 400
+    assert c.post("/api/fuel/sweat", json="x").status_code == 400
+    # Compact dates are refused rather than stored out of order
+    assert c.post("/api/fuel/gut", json={"minutes": 90, "carbs_g": 60, "gi": 4, "date": "20261218"}).status_code == 400
+    # A stray "×." in a name doesn't break the recent list
+    c.post("/api/food/log", json={"name": "Coffee ×.", "cal": 5})
+    assert c.get("/api/food/foods").status_code == 200
+    # Future days don't trigger a plan build
+    monkey = []
+    stride_build = stride.build_plan_days
+    stride.build_plan_days = lambda **k: monkey.append(1) or stride_build(**k)
+    try:
+        future = (datetime.now() + timedelta(days=3)).strftime("%Y-%m-%d")
+        assert c.get(f"/api/food/day?date={future}").get_json()["target"] is None and not monkey
+    finally:
+        stride.build_plan_days = stride_build
+
+
+def test_sport_sweat_and_meal_normalising():
+    assert fl.sport_sweat((1.2, "your tests"), "strength") == (0.66, "your tests, scaled for strength")
+    assert fl.sport_sweat((1.2, "x"), "run") == (1.2, "x")
+    assert fl.sport_sweat(None, "burn") is None
+    m = fl.normalize_meal({"name": " Shake ", "protein": "40", "carbs": 30, "calories": 320, "urgency": ["critical"]})
+    assert m["cal"] == 320 and m["fat"] == 0 and m["urgency"] == ["critical"] and m["name"] == "Shake"
+    assert fl.normalize_meal({"name": "No macros", "cal": 100}) is None
+
+
+def test_targets_saved_only_from_full_builds(authed, monkeypatch):
+    stride, c = authed
+    monkeypatch.setattr(stride, "fetch_all_runs", lambda: [])
+    monkeypatch.setattr(stride, "fetch_runna_events", lambda now, **k: ([], "ok"))
+    with stride.app.test_request_context():
+        stride.build_plan_days(with_peloton=False)
+    conn = stride._fuel_conn()
+    assert conn.execute("SELECT COUNT(*) FROM fuel_targets").fetchone()[0] == 0
+    conn.close()
