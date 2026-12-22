@@ -8,15 +8,15 @@ import { openRun } from "./run-detail.js";
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
-/** Add the card to the Runs tab: after `top` in Dec/Jan, else last and folded. */
-export function mountYear(root, top) {
+/** The card, and whether it's in season: near the top in Dec/Jan, else last and folded. */
+export function yearCard() {
   const now = new Date(), season = now.getMonth() === 11 || now.getMonth() === 0;
   const year = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
   const el = h("article.card.span-12");
-  if (season) { top.after(el); load(el, year); return; }
-  root.appendChild(el);
+  if (season) { load(el, year); return { el, season }; }
   clear(el, head(year, null),
     h("button.btn.btn--quiet.btn--small", { type: "button", onclick: () => load(el, year) }, `Show ${year} so far`));
+  return { el, season };
 }
 
 function head(year, picker) {

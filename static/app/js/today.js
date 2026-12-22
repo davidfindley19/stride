@@ -40,7 +40,7 @@ export async function mount(root) {
     recovery: recoveryCard(), // hidden unless a workout just finished (lab.js)
   };
   place(root, slots, layoutMode());
-  watchLayout((mode) => place(root, slots, mode));
+  watchLayout("today", (mode) => place(root, slots, mode));
 
   const rec = api("/api/recovery/today");
   const hist = api("/api/recovery/history?days=45");

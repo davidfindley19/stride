@@ -10,9 +10,11 @@ import { runRow } from "./today.js";
 import { openRun } from "./run-detail.js";
 import { renderPredictions, addRacePrediction } from "./predict.js";
 import { renderEasyCheck } from "./easy-check.js";
-import { mountYear } from "./year.js";
+import { yearCard } from "./year.js";
+import { countUp, isDesktop, layoutMode, watchLayout } from "./desktop.js";
 
 let feed = null;
+let milesChart = null;
 const state = { type: "all", week: null, shown: 20 };
 
 export async function mount(root) {
@@ -27,8 +29,10 @@ export async function mount(root) {
   const shoes = card("Shoes", { icon: "shoe", cls: "span-6" }, skeleton(3));
   const race = card("Race", { icon: "flag", cls: "span-6" }, skeleton(3));
   const review = card("12-week review", { icon: "sparkles", color: "var(--ready)", info: "review", cls: "span-12" });
-  clear(root, summary, miles, bests, predictions, pace, eff, list, heat, shoes, race, review);
-  mountYear(root, summary);
+  const year = yearCard();
+  const cards = { summary, miles, bests, predictions, pace, eff, list, heat, shoes, race, review, year: year.el, season: year.season };
+  place(root, cards, layoutMode());
+  watchLayout("runs", (mode) => place(root, cards, mode));
 
   try {
     feed = await api("/api/runs", { ttl: 300000 });
@@ -54,6 +58,24 @@ export async function mount(root) {
   renderReview(review);
 }
 
+/** Phones get one list. On a desktop the runs sit in their own panel on the
+    right, so picking a week on the chart shows its runs without leaving it. */
+function place(root, c, mode) {
+  root.classList.toggle("view--runs", mode !== "phone");
+  c.list.classList.toggle("runs-list", mode !== "phone");
+  if (mode === "phone") {
+    clear(root, c.summary, c.season ? c.year : null, c.miles, c.bests, c.predictions, c.pace, c.eff, c.list, c.heat,
+      c.shoes, c.race, c.review, c.season ? null : c.year);
+    return;
+  }
+  const cols = mode === "four" ? [[c.pace, c.race], [c.bests, c.eff], [c.predictions, c.shoes, c.review]]
+    : [[c.pace, c.predictions, c.race], [c.bests, c.eff, c.shoes, c.review]];
+  clear(root, c.summary, h("div.runs-split",
+    h("div.runs-main", c.miles, c.season ? c.year : null,
+      h("div.runs-cols", cols.map((col) => h("div.stack", col))), c.heat, c.season ? null : c.year),
+    h("div.runs-side", c.list)));
+}
+
 function body(cardEl, ...kids) { clear(cardEl, cardEl.querySelector(".card__head"), ...kids); }
 
 // ── Summary ──────────────────────────────────────────────────────────────
@@ -76,6 +98,7 @@ function renderSummary(el) {
         statTile(String(new Date().getFullYear()), Math.round(t.year.miles), "mi", plural(t.year.runs, "run")),
         statTile("All time", Math.round(t.all.miles).toLocaleString(), "mi", plural(t.all.runs, "run")),
         h("div.stat", h("div.stat__label", "Streak ", infoButton("streak")), h("div.stat__value", feed.streak.weeks, h("small", feed.streak.weeks === 1 ? "week" : "weeks")), h("div.stat__note", `Best ${feed.streak.best} weeks`)))));
+  countUp(el);
 }
 
 // ── Weekly mileage ───────────────────────────────────────────────────────
@@ -95,7 +118,7 @@ function renderMileage(el, listCard) {
     h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "6px" } },
       h("span.chart-note", { style: { margin: 0 } }, `Peak ${peak.toFixed(1)} mi in the last 6 months. Tap a bar to see its runs.`), tbtn),
     twrap);
-  requestAnimationFrame(() => makeChart(box, () => {
+  requestAnimationFrame(() => { milesChart = makeChart(box, () => {
     const o = chartOptions({ xMax: 9, yTicks: (v) => v });
     o.plugins.tooltip.callbacks = {
       title: (it) => `Week of ${fmtDate(wk[it[0].dataIndex].week_start)}${wk[it[0].dataIndex].current ? " (so far)" : ""}`,
@@ -112,20 +135,32 @@ function renderMileage(el, listCard) {
       data: {
         labels: wk.map((w) => fmtDate(w.week_start)),
         datasets: [
-          { data: wk.map((w) => w.miles), backgroundColor: wk.map((w) => (w.current ? alpha(run, 0.45) : run)), borderRadius: 4, maxBarThickness: 22, order: 1 },
+          { data: wk.map((w) => w.miles), backgroundColor: barColors(run), borderRadius: 4, maxBarThickness: 22, order: 1 },
           { type: "line", data: wk.map((w) => w.avg4), borderColor: col("var(--s-context)"), borderDash: [5, 4], borderWidth: 2, pointRadius: 0, tension: 0.3, order: 0 },
         ],
       },
       options: o,
     };
-  }));
+  }); });
+}
+
+/** On a desktop the picked week stays lit, since the chart is still in view. */
+function barColors(run) {
+  const picked = isDesktop() && state.week;
+  return feed.weeks.map((w) => (picked ? (w.week_start === picked ? run : alpha(run, 0.25)) : w.current ? alpha(run, 0.45) : run));
+}
+function paintWeek() {
+  const chart = milesChart && milesChart.chart;
+  if (!isDesktop() || !chart || !chart.canvas || !chart.canvas.isConnected) return;
+  chart.data.datasets[0].backgroundColor = barColors(col("var(--s-run)"));
+  chart.update();
 }
 
 function pickWeek(weekStart, listCard) {
   state.week = state.week === weekStart ? null : weekStart;
   state.shown = 20;
   renderList(listCard);
-  listCard.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (!isDesktop()) listCard.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
 // ── Bests ────────────────────────────────────────────────────────────────
@@ -231,7 +266,12 @@ function renderList(el) {
       h("button.link-btn", { type: "button", onclick: () => { state.week = null; renderList(el); } }, "Show all weeks")) : null,
     shown.length ? h("div.list.run-list", shown.map((r) => runRow(r, feed.type_labels))) : emptyState("No runs match."),
     runs.length > shown.length ? h("div", { style: { textAlign: "center", marginTop: "10px" } },
-      h("button.btn.btn--quiet.btn--small", { type: "button", onclick: () => { state.shown += 30; renderList(el); } }, `Show more (${runs.length - shown.length} left)`)) : null);
+      h("button.btn.btn--quiet.btn--small", { type: "button", onclick: () => {
+        const at = el.querySelector(".run-list").scrollTop;   // the desktop panel scrolls by itself: keep your place
+        state.shown += 30; renderList(el);
+        el.querySelector(".run-list").scrollTop = at;
+      } }, `Show more (${runs.length - shown.length} left)`)) : null);
+  paintWeek();
 }
 
 // ── Heatmap ──────────────────────────────────────────────────────────────

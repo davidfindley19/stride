@@ -12,15 +12,15 @@ export const canAnimate = () => WIDE.matches && !CALM.matches;
 
 /** "phone" (one list), or "two", "three" or "four" columns. */
 export const layoutMode = () => (!WIDE.matches ? "phone" : FOUR.matches ? "four" : THREE.matches ? "three" : "two");
-let onLayout = null;
-/** One listener for the visible page; a re-mount replaces the previous one. */
-export function watchLayout(fn) { onLayout = fn; }
+const onLayout = new Map();
+/** One listener per tab; a re-mount replaces that tab's previous one. */
+export function watchLayout(tab, fn) { onLayout.set(tab, fn); }
 let lastMode = layoutMode();
 for (const mq of [WIDE, THREE, FOUR]) mq.addEventListener("change", () => {
   const mode = layoutMode();
   if (mode === lastMode) return;
   lastMode = mode;
-  if (onLayout) onLayout(mode);
+  onLayout.forEach((fn) => fn(mode));
   loadSync();
 });
 
