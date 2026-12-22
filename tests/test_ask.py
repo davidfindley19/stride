@@ -112,7 +112,7 @@ def test_brief_says_why_it_is_rules_based(src, monkeypatch):
 
 def test_new_model_means_a_new_brief(monkeypatch):
     a = brief._hash({"x": 1})
-    monkeypatch.setenv("STRIDE_AI_MODEL", "claude-opus-5-6")
+    monkeypatch.setenv("STRIDE_AI_MODEL", "claude-sonnet-5-6")
     assert brief._hash({"x": 1}) != a
 
 
@@ -142,6 +142,15 @@ def test_plan_and_food(src):
     assert ask.food_totals(src, str(TODAY), str(TODAY))["days_with_nothing_logged"] == 1
     with pytest.raises(ValueError):
         ask.food_totals(src, str(TODAY - timedelta(days=90)), str(TODAY))
+
+
+def test_race_times_are_readable(src):
+    src.context = lambda d: {"race": {"name": "Spring Marathon", "goal_time_s": 14400}}
+    src.predictions = lambda: {"predictions": [{"label": "5K", "time_s": 1800, "pace_s": 579, "confidence": "low", "source": "a run", "vo2_time_s": None}]}
+    out = ask.race_outlook(src)
+    assert out["race"]["goal_time"] == "4:00:00" and "goal_time_s" not in out["race"]
+    assert out["predicted_times"][0] == {"distance": "5K", "time": "0:30:00", "pace": "9:39/mi", "confidence": "low", "basis": "a run"}
+    assert '"goal_time":"4:00:00"' in ask.snapshot(src, TODAY)
 
 
 # ── Answering ────────────────────────────────────────────────────────────────

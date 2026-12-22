@@ -106,7 +106,7 @@ def training_log(src: Sources, start: str, end: str, sport: str = "all") -> dict
     conn = src.connect()
     try:
         watch = [(datetime.fromisoformat(r["start_local"][:19].replace(" ", "T")), dict(r)) for r in conn.execute(
-            "SELECT activity_id, start_local, avg_hr, max_hr, training_load, aerobic_te FROM garmin_activities "
+            "SELECT name, start_local, avg_hr, max_hr, training_load, aerobic_te FROM garmin_activities "
             "WHERE date BETWEEN ? AND ?", (str(lo), str(hi))) if r["start_local"]]
     finally:
         conn.close()
@@ -120,6 +120,7 @@ def training_log(src: Sources, start: str, end: str, sport: str = "all") -> dict
         hr, peak = s.get("average_heartrate") or g.get("avg_hr"), s.get("max_heartrate") or g.get("max_hr")
         out.append(_tidy({
             "date": a["start"].strftime("%a %Y-%m-%d"), "time": a["start"].strftime("%H:%M"), "sport": a["sport"], "name": a["name"],
+            "watch_name": g["name"] if a["source"] == "strava" and g.get("name") not in (None, a["name"], "Cardio") else None,
             "minutes": round(a["seconds"] / 60), "miles": round(mi, 2) if mi >= 0.1 else None,
             "pace": _pace(a["seconds"], mi) if a["sport"] == "run" else None,
             "avg_hr": round(hr) if hr else None, "max_hr": round(peak) if peak else None,
@@ -127,7 +128,7 @@ def training_log(src: Sources, start: str, end: str, sport: str = "all") -> dict
             "load": round(g["training_load"]) if g.get("training_load") else None,
             "treadmill": True if a["sport"] == "run" and s.get("trainer") else None,
             "run_id": a["id"] if a["sport"] == "run" and a["source"] == "strava" else None}))
-    return {"activities": out, "note": "load is Garmin training load. Walks are left out."}
+    return {"activities": out, "note": "load is Garmin training load. watch_name often has the Runna workout. Walks are left out."}
 
 
 def _rollup(acts: list[dict], lo: date, hi: date) -> dict:
@@ -235,8 +236,21 @@ def trends(src: Sources) -> dict:
             "minutes_by_sport_and_week": vol["weeks"]}
 
 
+def _clock(seconds) -> str | None:
+    if not seconds:
+        return None
+    s = round(seconds)
+    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
 def race_outlook(src: Sources) -> dict:
-    return {"race_goals_food": src.context(date.today()), "predictions": src.predictions()}
+    ctx, p = src.context(date.today()), src.predictions()
+    race = dict(ctx.get("race") or {})
+    race["goal_time"] = _clock(race.pop("goal_time_s", None))
+    return {"race": _tidy(race) or "No goal race is set.", "goals": ctx.get("goals") or [],
+            "predicted_times": [_tidy({"distance": x["label"], "time": _clock(x["time_s"]), "pace": _pace(x["pace_s"], 1), "confidence": x["confidence"],
+                                       "basis": x["source"], "from_watch_vo2max": _clock(x.get("vo2_time_s"))}) for x in p.get("predictions", [])],
+            "note": "Predictions are for current fitness, and are only as good as the runs they're based on. The watch's VO2 max times assume full training for the distance, so they run fast for a marathon."}
 
 
 def make_tools(src: Sources) -> list:
@@ -319,8 +333,12 @@ def snapshot(src: Sources, today: date) -> str:
         summary = plan.today_summary(conn, today)
     finally:
         conn.close()
+    ctx = src.context(today)
+    if ctx.get("race"):
+        ctx = {**ctx, "race": {**ctx["race"], "goal_time_s": None, "goal_time": _clock(ctx["race"].get("goal_time_s"))}}
+        ctx["race"] = _tidy(ctx["race"])
     return (f"Snapshot of today from Stride:\nSeason: {plan.season_context()}\n{GROUND_RULES}\n{summary}\nReadiness: {_dump(r)}\n"
-            f"Race, goals, food through yesterday, warning signs: {_dump(src.context(today))}")
+            f"Race, goals, food through yesterday, warning signs: {_dump(ctx)}")
 
 
 # ── Chats ────────────────────────────────────────────────────────────────────
