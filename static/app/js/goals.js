@@ -1,4 +1,4 @@
-/* Goals card for Today on a desktop: the race as a road from the day it was set
+/* Goals card for Today: the race as a road from the day it was set
    to race day, then goals that track themselves. Data: /api/goals (goals.py),
    /api/race/plan and /api/race/predictions. */
 import {
@@ -6,7 +6,7 @@ import {
   fmtDate, fmtMin, fmtHM, plural, todayISO,
 } from "./core.js";
 import { fmtRace } from "./predict.js";
-import { canAnimate, countUp } from "./desktop.js";
+import { calm, countUp, isDesktop } from "./desktop.js";
 
 const LOOK = {
   run_miles: { icon: "run", color: "var(--s-run)" }, runs: { icon: "run", color: "var(--s-run)" },
@@ -143,10 +143,11 @@ function celebrate(el, goals) {
     const key = `stride.goal.${g.id}.${g.metric}.${g.target}.${g.start}`;
     try { if (localStorage.getItem(key)) continue; localStorage.setItem(key, "1"); } catch (e) { return; }
     toast(`Goal reached: ${goalTitle(g)}`, 4000);
-    if (!canAnimate()) return;
+    if (calm()) return;
+    const reach = Math.min(280, el.clientWidth / 2 - 12);   // stay on a phone's screen
     const colors = ["--s-run", "--s-burn", "--s-ride", "--fuel", "--sleep", "--ready"];
     const box = h("div.confetti", { "aria-hidden": "true" }, Array.from({ length: 36 }, (_, i) => {
-      const a = Math.random() * Math.PI * 2, far = 90 + Math.random() * 190;
+      const a = Math.random() * Math.PI * 2, far = reach * (0.3 + Math.random() * 0.7);
       return h("i", { vars: { "--c": `var(${colors[i % colors.length]})`, "--x": `${Math.cos(a) * far}px`, "--y": `${Math.sin(a) * far * 0.7 - 70}px`, "--r": `${Math.random() * 720 - 360}deg`, "--d": `${Math.random() * 0.15}s` } });
     }));
     el.appendChild(box);
@@ -167,7 +168,7 @@ function openGoal(goal, data, reload) {
   let metric = goal ? goal.metric : "run_miles", period = goal && goal.period !== "night" ? goal.period : "week";
   const target = h("input.input", { type: "number", min: "0", step: "any", inputmode: "decimal", "aria-label": "Target" });
   if (goal) target.value = goal.target;
-  const unit = h("span"), hint = h("p.sub", { style: { margin: 0, fontSize: "13.5px" } }), when = h("div"), err = h("p.err", { role: "alert" });
+  const unit = h("span"), hint = h("p.sub", { style: { margin: 0, fontSize: "13.5px" } }), when = h("div.goal-when"), err = h("p.err", { role: "alert" });
   const base = () => (usual[metric] == null ? null : usual[metric] * (metric === "sleep" ? 1 : { week: 1, month: 365 / 84, year: 365 / 7 }[period]));
   const talk = () => {
     const b = base(), m = metrics.find((x) => x.key === metric);
@@ -195,7 +196,7 @@ function openGoal(goal, data, reload) {
   const sheet = openSheet({ title: goal ? "Change goal" : "Add a goal", sub: "It updates itself from Strava and Garmin.", actions,
     body: [h("div.field", "Track", chips), when, h("label.field", unit, target), hint, err] });
   talk();
-  target.focus();
+  if (isDesktop()) target.focus();   // on a phone the keyboard would cover the choices
 }
 
 async function openRace(race, reload) {
@@ -214,7 +215,7 @@ async function openRace(race, reload) {
   if (race) actions.unshift({ label: "Remove", kind: "danger", onclick: () => save(sheet, err, "/api/race/plan", { method: "DELETE" }, "Race removed", reload) });
   const sheet = openSheet({ title: race ? "Change race" : "Set a race", sub: "Stride builds the countdown and training phases around it.", actions,
     body: [h("label.field", "Race", name), h("div.form-row", h("label.field", "Date", date), h("label.field", "Distance", dist)), h("label.field", "Goal time (optional)", time), hint, err] });
-  name.focus();
+  if (isDesktop()) name.focus();
   let preds = [];
   const talk = () => {
     const p = preds.find((x) => x.key === PRED_KEY[dist.value]);

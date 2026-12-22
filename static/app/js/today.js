@@ -71,11 +71,11 @@ export async function mount(root) {
     CSS order) keeps the reading and tab order right in every layout. */
 function place(root, s, mode) {
   root.classList.toggle("view--today", mode !== "phone");
+  if (!s.goals) s.goals = goalsCard();
   if (mode === "phone") {
-    clear(root, s.rings, s.coach, s.bedtime, s.plan, s.recovery, s.weather, s.fuel, s.vitals, s.week, s.recent);
+    clear(root, s.rings, s.coach, s.bedtime, s.plan, s.recovery, s.weather, s.fuel, s.goals, s.vitals, s.week, s.recent);
     return;
   }
-  if (!s.goals) s.goals = goalsCard();   // desktop only, so phones never ask for it
   const cols = mode === "four" ? [[s.plan, s.weather], [s.week, s.recent], [s.recovery, s.goals, s.fuel], [s.bedtime, s.vitals]]
     : mode === "three"
     ? [[s.plan, s.weather, s.week], [s.recovery, s.goals, s.fuel], [s.bedtime, s.vitals, s.recent]]

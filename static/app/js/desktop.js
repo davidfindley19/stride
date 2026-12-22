@@ -7,6 +7,7 @@ const THREE = window.matchMedia("(min-width: 1400px)");
 const FOUR = window.matchMedia("(min-width: 2100px)");
 const CALM = window.matchMedia("(prefers-reduced-motion: reduce)");
 export const isDesktop = () => WIDE.matches;
+export const calm = () => CALM.matches;
 export const canAnimate = () => WIDE.matches && !CALM.matches;
 
 /** "phone" (one list), or "two", "three" or "four" columns. */

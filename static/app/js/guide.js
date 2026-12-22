@@ -284,7 +284,7 @@ export const GUIDE = {
 export const GUIDE_ORDER = [
   ["Today", ["readiness", "strain", "sleep", "coach", "vitals", "week", "weather", "bedtime"]],
   ["Recovery", ["hrv", "rhr", "bodybattery", "fitnessage"]],
-  ["Training", ["plan", "calendar", "load", "volume", "intensity", "fitness", "zones"]],
+  ["Training", ["goals", "plan", "calendar", "load", "volume", "intensity", "fitness", "zones"]],
   ["Running", ["mileage", "easypace", "efficiency", "bests", "predictions", "runtypes", "streak", "heatmap", "yearreview"]],
   ["Fuel", ["fuel", "foodlog", "sessionfuel", "recovery", "racefuel", "fuellab", "fueltrend", "weight"]],
   ["Shortcuts", ["siri"]],
