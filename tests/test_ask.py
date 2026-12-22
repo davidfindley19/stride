@@ -67,7 +67,7 @@ def src(tmp_path, monkeypatch):
 # ── Client ───────────────────────────────────────────────────────────────────
 def test_cost_and_cap(src, monkeypatch):
     assert claude.cost(claude.OPUS, usage(1_000_000, 0)) == 4.0
-    assert claude.cost(claude.SONNET, usage(0, 100_000, 1_000_000)) == pytest.approx(1.1)
+    assert claude.cost("claude-sonnet-5-6", usage(0, 100_000, 1_000_000)) == pytest.approx(1.1)
     assert claude.cost("something-new", usage(1_000_000, 0)) == 5.0      # never free
     claude.check_cap()
     claude.record("ask", reply(i=250_000))
@@ -82,7 +82,7 @@ def test_text_skips_thinking_and_reports_empty(src, monkeypatch):
     fake = Fake(reply(think, say(" Easy day. ")), reply(think, stop="max_tokens"))
     monkeypatch.setattr(claude, "client", lambda key=None: fake)
     assert claude.text("p", "brief", "k") == "Easy day."
-    assert fake.sent[0]["model"] == claude.SONNET and fake.sent[0]["output_config"] == {"effort": "low"}
+    assert fake.sent[0]["model"] == claude.OPUS and fake.sent[0]["output_config"] == {"effort": "medium"}
     with pytest.raises(claude.ClaudeError):
         claude.text("p", "brief", "k")
     assert claude.spent()["today"] > 0
@@ -90,7 +90,7 @@ def test_text_skips_thinking_and_reports_empty(src, monkeypatch):
 
 def test_older_model_gets_no_effort_or_fallback(src, monkeypatch):
     monkeypatch.setenv("STRIDE_AI_MODEL", "claude-haiku-4-5-20251001")
-    assert claude.request_args("brief") == {"model": "claude-haiku-4-5-20251001", "max_tokens": 4000}
+    assert claude.request_args("brief") == {"model": "claude-haiku-4-5-20251001", "max_tokens": 6000}
 
 
 def test_no_credit_message():

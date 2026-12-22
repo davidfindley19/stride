@@ -15,11 +15,11 @@ from datetime import date, datetime
 
 from .env import read_env
 
-OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
+OPUS = "claude-opus-5-6"
 
 #: feature -> (model, effort, max_tokens). Thinking counts toward max_tokens.
 MODELS = {
-    "brief": (SONNET, "low", 4000),       # and the weekly check-in
+    "brief": (OPUS, "medium", 6000),      # and the weekly check-in
     "insights": (OPUS, "medium", 12000),
     "ask": (OPUS, "medium", 12000),
 }
