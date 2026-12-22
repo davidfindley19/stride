@@ -562,6 +562,12 @@ CREATE TABLE IF NOT EXISTS food_log (
     cal       REAL, protein REAL, carbs REAL, fat REAL
 );
 CREATE INDEX IF NOT EXISTS idx_food_log_date ON food_log(date);
+CREATE TABLE IF NOT EXISTS health_nutrition (
+    metric TEXT NOT NULL, ext_id TEXT NOT NULL, sampled_at TEXT NOT NULL, source TEXT NOT NULL DEFAULT '',
+    date TEXT NOT NULL, qty REAL NOT NULL, food TEXT, meal TEXT,
+    PRIMARY KEY (metric, ext_id)
+);
+CREATE INDEX IF NOT EXISTS idx_health_nutrition_date ON health_nutrition(date);
 CREATE TABLE IF NOT EXISTS fuel_targets (
     date TEXT PRIMARY KEY, day_type TEXT, label TEXT,
     cal REAL, protein REAL, carbs REAL, fat REAL
@@ -579,6 +585,9 @@ CREATE TABLE IF NOT EXISTS gut_log (
 
 
 def ensure(conn: sqlite3.Connection) -> sqlite3.Connection:
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(health_nutrition)")]
+    if cols and "ext_id" not in cols:   # first version keyed on time and lost same-time samples; it re-syncs
+        conn.execute("DROP TABLE health_nutrition")
     conn.executescript(SCHEMA)
     return conn
 
@@ -723,3 +732,68 @@ def add_gut(conn, data: dict, today: date) -> dict:
 
 def gut_logs(conn) -> list[dict]:
     return _rows(conn.execute("SELECT * FROM gut_log ORDER BY date, id"))
+
+
+# ── Apple Health nutrition (Lose It -> Health -> Health Auto Export -> here) ──
+HEALTH_METRICS = {   # Health Auto Export metric name -> (our key, unit multiplier to g/mg/kcal)
+    "dietary_energy": "cal", "protein": "protein", "carbohydrates": "carbs",
+    "total_fat": "fat", "sodium": "sodium_mg", "fiber": "fiber", "dietary_sugar": "sugar",
+    "saturated_fat": "sat_fat",
+}
+
+
+def parse_health_export(body: dict) -> list[tuple]:
+    """Health Auto Export's REST payload -> (metric, ext_id, sampled_at, source, date, qty, food, meal).
+    Samples are keyed on (metric, externalUUID), since Lose It stamps a whole day's entries with the same time;, so re-sending a window is harmless.
+    Units are expected as kcal / g / mg (the app's defaults); kJ and oz are converted."""
+    metrics = ((body.get("data") or body).get("metrics")) or []
+    rows = []
+    for m in metrics:
+        key = HEALTH_METRICS.get(str(m.get("name", "")).lower())
+        if not key:
+            continue
+        unit = str(m.get("units", "")).lower()
+        for d in m.get("data") or []:
+            raw = d.get("qty", d.get("value"))
+            when = str(d.get("date") or "")
+            if raw is None or len(when) < 10:
+                continue
+            qty = float(raw)
+            if key == "cal" and unit == "kj":
+                qty /= 4.184
+            elif key == "sodium_mg" and unit == "g":
+                qty *= 1000
+            elif key in ("protein", "carbs", "fat", "fiber", "sugar", "sat_fat") and unit == "mg":
+                qty /= 1000
+            src = str(d.get("source") or "")
+            ext = str(d.get("externalUUID") or f"{when}|{src}")
+            food = " ".join(x for x in (d.get("foodBrandName"), d.get("foodType")) if x) or None
+            rows.append((key, ext, when, src, when[:10], qty, food, d.get("foodMeal")))
+    return rows
+
+
+def save_health(conn, rows: list[tuple]) -> int:
+    n = 0
+    for r in rows:
+        n += conn.execute("INSERT OR REPLACE INTO health_nutrition VALUES (?,?,?,?,?,?,?,?)", r).rowcount
+    conn.commit()
+    return n
+
+
+def health_totals(conn, day: str) -> dict:
+    out = {k: 0.0 for k in set(HEALTH_METRICS.values())}
+    n = 0
+    for r in conn.execute("SELECT metric, SUM(qty) q, COUNT(*) c FROM health_nutrition WHERE date=? GROUP BY metric", (day,)):
+        out[r[0]] = round(r[1], 1)
+        n = max(n, r[2])
+    out["samples"] = n
+    return out
+
+
+def health_foods(conn, day: str) -> list[dict]:
+    """The day's foods from Health, one row per logged item with its macros."""
+    foods: dict[str, dict] = {}
+    for r in conn.execute("SELECT metric, ext_id, qty, food, meal FROM health_nutrition WHERE date=? ORDER BY sampled_at", (day,)):
+        f = foods.setdefault(r["ext_id"], {"food": r["food"], "meal": r["meal"]})
+        f[r["metric"]] = round(r["qty"], 1)
+    return list(foods.values())

@@ -1664,6 +1664,41 @@ def api_food_day():
         return api_error(e)
 
 
+@app.route("/api/food/healthsync", methods=["POST"])
+def api_food_healthsync():
+    """Health Auto Export (REST API automation) posts Apple Health nutrition here;
+    Lose It writes it to Health. Send X-Stride-Key: <passcode> from the phone."""
+    import fuel_lab
+    try:
+        rows = fuel_lab.parse_health_export(_json_body())
+    except (TypeError, ValueError, AttributeError) as e:
+        return jsonify({"error": f"Unreadable Health Auto Export payload: {e}"}), 400
+    conn = _fuel_conn()
+    try:
+        n = fuel_lab.save_health(conn, rows)
+    finally:
+        conn.close()
+    return jsonify({"ok": True, "saved": n})
+
+
+@app.route("/api/food/synced")
+def api_food_synced():
+    """Day totals from Apple Health (Lose It), incl. sodium: ?date=YYYY-MM-DD, default today."""
+    import fuel_lab
+    try:
+        ds = _day_arg()
+    except ValueError:
+        return jsonify({"error": "date must be YYYY-MM-DD"}), 400
+    conn = _fuel_conn()
+    try:
+        target, day_type, label = _fuel_target(conn, ds)
+        eaten = fuel_lab.health_totals(conn, ds)
+        foods = fuel_lab.health_foods(conn, ds)
+    finally:
+        conn.close()
+    return jsonify({"date": ds, "day_type": day_type, "target": target, "eaten": eaten, "foods": foods})
+
+
 @app.route("/api/food/log", methods=["POST"])
 def api_food_log():
     """Log a food: {name, cal?, protein?, carbs?, fat?, servings?, slot?, date?}."""

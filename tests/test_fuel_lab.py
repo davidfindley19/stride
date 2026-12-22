@@ -335,3 +335,25 @@ def test_targets_saved_only_from_full_builds(authed, monkeypatch):
     conn = stride._fuel_conn()
     assert conn.execute("SELECT COUNT(*) FROM fuel_targets").fetchone()[0] == 0
     conn.close()
+
+
+def test_health_export_parse_and_totals():
+    import sqlite3
+    import fuel_lab
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    fuel_lab.ensure(conn)
+    body = {"data": {"metrics": [
+        {"name": "dietary_energy", "units": "kcal", "data": [
+            {"date": "2026-12-21 22:00:00 -0600", "qty": 450, "source": "Lose It!", "externalUUID": "a", "foodType": "Oats", "foodMeal": "Breakfast"},
+            {"date": "2026-12-21 22:00:00 -0600", "qty": 100, "source": "Lose It!", "externalUUID": "b", "foodType": "Honey"}]},
+        {"name": "sodium", "units": "mg", "data": [{"date": "2026-12-21 08:15:00 -0600", "qty": 600, "source": "Lose It!"}]},
+        {"name": "step_count", "units": "count", "data": [{"date": "2026-12-21 08:15:00 -0600", "qty": 9}]},
+    ]}}
+    rows = fuel_lab.parse_health_export(body)
+    assert len(rows) == 3
+    fuel_lab.save_health(conn, rows)
+    fuel_lab.save_health(conn, rows)   # re-sent window is idempotent
+    t = fuel_lab.health_totals(conn, "2026-12-21")
+    assert t["cal"] == 550 and t["sodium_mg"] == 600   # same-time samples both count
+    assert {f["food"] for f in fuel_lab.health_foods(conn, "2026-12-21")} >= {"Oats", "Honey"}
