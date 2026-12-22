@@ -10,6 +10,7 @@ import { weatherCard } from "./weather.js";
 import { bedtimeCard } from "./bedtime.js";
 import { progressBars, kcalHero, suggestions, openLogSheet } from "./food.js";
 import { sessionFuel, recoveryCard } from "./lab.js";
+import { countUp, layoutMode, setMood, watchLayout } from "./desktop.js";
 
 const CALL = {
   go:     { label: "Go",      pill: "pill--good", note: "Recovered. Train as planned." },
@@ -37,8 +38,8 @@ export async function mount(root) {
     bedtime: bedtimeCard(),   // hidden until the evening (bedtime.js)
     recovery: recoveryCard(), // hidden unless a workout just finished (lab.js)
   };
-  clear(root, slots.rings, h("div.stack.span-5", slots.coach, slots.bedtime), slots.plan, h("div.stack.span-5", slots.recovery, slots.weather, slots.fuel),
-    slots.vitals, h("div.stack.span-7", slots.week, slots.recent));
+  place(root, slots, layoutMode());
+  watchLayout((mode) => place(root, slots, mode));
 
   const rec = api("/api/recovery/today");
   const hist = api("/api/recovery/history?days=45");
@@ -64,9 +65,29 @@ export async function mount(root) {
     .catch((e) => replaceBody(slots.recent, errorState(e)));
 }
 
+/** Phones get one list; desktops get the day's verdict on top and columns of
+    cards that are only as tall as what's in them. Moving the real elements (not
+    CSS order) keeps the reading and tab order right in every layout. */
+function place(root, s, mode) {
+  root.classList.toggle("view--today", mode !== "phone");
+  if (mode === "phone") {
+    clear(root, s.rings, s.coach, s.bedtime, s.plan, s.recovery, s.weather, s.fuel, s.vitals, s.week, s.recent);
+    return;
+  }
+  const cols = mode === "four" ? [[s.plan, s.weather], [s.week, s.recent], [s.recovery, s.fuel], [s.bedtime, s.vitals]]
+    : mode === "three"
+    ? [[s.plan, s.weather, s.week], [s.recovery, s.fuel, s.recent], [s.bedtime, s.vitals]]
+    : [[s.plan, s.weather, s.week, s.recent], [s.recovery, s.fuel, s.bedtime, s.vitals]];
+  s.plan.classList.add("is-lead");
+  cols.forEach((col, c) => col.forEach((el, r) => el.style.setProperty("--i", 2 + c + r * 2)));
+  clear(root, h("section.hero", { "aria-label": "How you're doing today" }, s.coach, s.rings),
+    h("div.columns", cols.map((col) => h("div.stack", col))));
+}
+
 function replaceBody(cardEl, ...kids) {
   const head = cardEl.querySelector(".card__head");
   clear(cardEl, head, ...kids);
+  countUp(cardEl);
 }
 
 // ── Rings ────────────────────────────────────────────────────────────────
@@ -89,6 +110,8 @@ function renderRings(el, r, hist, l) {
       tile("Strain", "gauge", "var(--strain)", ratio != null ? Math.round(ratio * 100) + "%" : "—", ratio != null ? ratio / 1.5 : 0, "of usual", ls.label, () => strainSheet(l)),
       tile("Sleep", "moon", "var(--sleep)", sleepScore != null ? sleepScore : "—", (sleepScore || 0) / 100, t && t.sleep_seconds ? fmtHM(t.sleep_seconds) : "score", sleepWord(sleepScore), () => sleepSheet(t, hist))),
     syncLine(r));
+  setMood(rd.call);
+  countUp(el);
 }
 function sleepWord(s) { return s == null ? "No data" : s >= 80 ? "Good" : s >= 60 ? "Fair" : "Poor"; }
 
@@ -108,7 +131,7 @@ function syncLine(r) {
   });
   let msg = when ? `Garmin synced ${when}` : "Not synced yet";
   if (sync.error) msg = /not set/i.test(sync.error) ? "Garmin isn't connected (set GARMIN_PERSONAL_API_KEY)" : "Garmin sync failed";
-  return h("div", { style: { display: "flex", alignItems: "center", marginTop: "10px", fontSize: "12px", color: "var(--sub)" } }, msg, btn);
+  return h("div.sync-line", { style: { display: "flex", alignItems: "center", marginTop: "10px", fontSize: "12px", color: "var(--sub)" } }, msg, btn);
 }
 
 function readinessSheet(r) {
@@ -394,7 +417,7 @@ export function routeSvg(d) {
   const s = document.createElementNS(NS, "svg");
   s.setAttribute("viewBox", "0 0 100 100"); s.setAttribute("class", "route"); s.setAttribute("aria-hidden", "true");
   const p = document.createElementNS(NS, "path");
-  p.setAttribute("d", d); p.setAttribute("fill", "none"); p.setAttribute("stroke", "currentColor");
+  p.setAttribute("d", d); p.setAttribute("pathLength", "1"); p.setAttribute("fill", "none"); p.setAttribute("stroke", "currentColor");
   p.setAttribute("stroke-width", "6"); p.setAttribute("stroke-linecap", "round"); p.setAttribute("stroke-linejoin", "round");
   s.appendChild(p);
   return s;

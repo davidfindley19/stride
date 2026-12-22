@@ -211,7 +211,7 @@ export function card(title, opts = {}, ...body) {
     h("h2.card__title", opts.icon ? h("span", { style: { color: opts.color || "var(--sub)" } }, icon(opts.icon)) : null, title,
       opts.info ? infoButton(opts.info) : null),
     opts.aside ? h("div.card__aside", opts.aside) : null) : null;
-  return h("article.card", { class: opts.cls, id: opts.id }, head, ...body);
+  return h("article.card", { class: opts.cls, id: opts.id, vars: opts.color ? { "--glow": opts.color } : null }, head, ...body);
 }
 export function infoButton(key) {
   return h("button.info-btn", { type: "button", "aria-label": "What is this?", onclick: (e) => { e.stopPropagation(); openGuide(key); } }, icon("info"));
@@ -369,8 +369,12 @@ export function openSheet({ title, sub, body, actions, wide, onClose }) {
     closed = true;
     const i = sheetStack.indexOf(entry);
     if (i >= 0) sheetStack.splice(i, 1);
-    try { dlg.close(); } catch (e) { /* already closed */ }
-    dlg.remove();
+    const gone = () => { try { dlg.close(); } catch (e) { /* already closed */ } dlg.remove(); };
+    // On a desktop the sheet is a side panel: let it slide out first
+    if (window.matchMedia("(min-width: 900px) and (prefers-reduced-motion: no-preference)").matches) {
+      dlg.classList.add("is-leaving");
+      setTimeout(gone, 180);
+    } else gone();
     if (onClose) onClose();
   };
   const close = () => {

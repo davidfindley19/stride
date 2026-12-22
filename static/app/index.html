@@ -14,6 +14,7 @@
 <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="/static/vendor/leaflet-1.9.4/leaflet.css">
 <link rel="stylesheet" href="/static/app/stride.css">
+<link rel="stylesheet" href="/static/app/desktop.css" media="(min-width: 900px)">
 <script>
   // Apply the saved theme before first paint (no flash)
   // ?theme=light|dark overrides for this page view (handy for a wall display)
@@ -27,19 +28,30 @@
 <body data-build="__STRIDE_BUILD__">
 <a class="skip" href="#main">Skip to content</a>
 
+<div class="aurora" aria-hidden="true"><span></span><span></span><span></span></div>
+
+<aside class="side" aria-label="Stride">
+  <div class="side__brand"><span class="side__mark" data-icon="run"></span><span class="side__label">Stride</span></div>
+  <nav class="side__nav" aria-label="Sections">
+    <a href="#today"  data-tab="today"  title="Today"><span data-icon="home"></span><span class="side__label">Today</span></a>
+    <a href="#train"  data-tab="train"  title="Train"><span data-icon="calendar"></span><span class="side__label">Train</span></a>
+    <a href="#runs"   data-tab="runs"   title="Runs"><span data-icon="run"></span><span class="side__label">Runs</span></a>
+    <a href="#health" data-tab="health" title="Health"><span data-icon="heart"></span><span class="side__label">Health</span></a>
+    <a href="#fuel"   data-tab="fuel"   title="Fuel"><span data-icon="fuel"></span><span class="side__label">Fuel</span></a>
+  </nav>
+  <div class="side__foot">
+    <button type="button" id="sideSyncBtn" title="Sync Garmin"><span data-icon="refresh"></span><span class="side__label">Sync Garmin<small id="sideSync"></small></span></button>
+    <button type="button" id="sideGuide" title="How Stride works"><span data-icon="help"></span><span class="side__label">Guide</span></button>
+    <button type="button" id="sideSettings" title="Settings"><span data-icon="gear"></span><span class="side__label">Settings</span></button>
+  </div>
+</aside>
+
 <header class="topbar">
   <div class="topbar__inner">
     <div class="topbar__title">
       <span class="topbar__date" id="topDate"></span>
       <h1 id="topTitle">Today</h1>
     </div>
-    <nav class="tabs" aria-label="Sections">
-      <a href="#today"  data-tab="today">Today</a>
-      <a href="#train"  data-tab="train">Train</a>
-      <a href="#runs"   data-tab="runs">Runs</a>
-      <a href="#health" data-tab="health">Health</a>
-      <a href="#fuel"   data-tab="fuel">Fuel</a>
-    </nav>
     <div class="topbar__actions">
       <button class="icon-btn" id="btnGuide" type="button" aria-label="How Stride works"></button>
       <button class="icon-btn" id="btnSettings" type="button" aria-label="Settings"></button>

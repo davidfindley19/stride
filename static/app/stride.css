@@ -180,7 +180,8 @@ img, svg { display: block; max-width: 100%; }
 .icon-btn.is-spinning svg { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.tabs { display: none; }
+/* The sidebar and ambient light belong to desktop.css */
+.side, .aurora { display: none; }
 .tabbar {
   position: fixed; left: 50%; transform: translateX(-50%);
   bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 30;
@@ -203,16 +204,6 @@ img, svg { display: block; max-width: 100%; }
 @media (min-width: 900px) {
   body { padding-bottom: 48px; }
   .tabbar { display: none; }
-  .tabs {
-    display: flex; gap: 2px; padding: 4px; border-radius: 999px;
-    background: var(--card); box-shadow: var(--shadow);
-  }
-  .tabs a {
-    padding: 7px 16px; border-radius: 999px; font-size: 14px; font-weight: 600;
-    color: var(--sub); text-decoration: none;
-  }
-  .tabs a:hover { color: var(--text); }
-  .tabs a[aria-current="page"] { background: var(--accent); color: var(--on-accent); }
   .topbar h1 { font-size: 24px; }
 }
 

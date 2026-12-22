@@ -1,6 +1,7 @@
 /* Stride shell: routing, top bar, settings, guide. */
 import { $, $$, h, api, icon, openSheet, setGuideOpener, setTheme, getTheme, seg, toast, forget, clear, dataChangedAt } from "./core.js";
 import { GUIDE, GUIDE_ORDER } from "./guide.js";
+import { initDesktop, loadSync, markNav } from "./desktop.js";
 
 const VIEWS = {
   today:  { title: "Today",  load: () => import("./today.js") },
@@ -32,6 +33,7 @@ async function show(name) {
   current = name;
   $$("[data-view]").forEach((v) => { v.hidden = v.dataset.view !== name; });
   $$("[data-tab]").forEach((a) => { if (a.dataset.tab === name) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
+  markNav(Object.keys(VIEWS).indexOf(name));
   $("#topTitle").textContent = VIEWS[name].title;
   document.title = name === "today" ? "Stride" : `${VIEWS[name].title} · Stride`;
   window.scrollTo({ top: 0 });
@@ -69,6 +71,7 @@ export function refreshAll() {
   for (const [name, mod] of mounted) {
     if (mod && mod.mount) { const root = $(`#view-${name}`); clear(root); mountedAt.set(name, Date.now()); mod.mount(root); }
   }
+  loadSync();
 }
 
 // Coming back to the app after a while: re-check the visible tab
@@ -173,6 +176,7 @@ function boot() {
   $("#btnGuide").appendChild(icon("help"));
   $("#btnSettings").addEventListener("click", openSettings);
   $("#btnGuide").addEventListener("click", () => openGuide());
+  initDesktop({ openSettings, openGuide, refreshAll });
   $("#topDate").textContent = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
   const bar = $(".topbar");
   window.addEventListener("scroll", () => bar.classList.toggle("is-scrolled", window.scrollY > 8), { passive: true });
