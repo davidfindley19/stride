@@ -110,6 +110,12 @@ def test_brief_says_why_it_is_rules_based(src, monkeypatch):
     assert out["source"] == "rules" and "credits" in out["note"]
 
 
+def test_brief_has_no_markdown_marks(src, monkeypatch):
+    fake = Fake(reply(say("**Go: Burn, then repeats.**\n\n# Why\nHRV is **93**, 2 * 3 stays.")))
+    monkeypatch.setattr(claude, "client", lambda key=None: fake)
+    assert brief._call_claude("p", "k") == "Go: Burn, then repeats.\n\nWhy\nHRV is 93, 2 * 3 stays."
+
+
 def test_new_model_means_a_new_brief(monkeypatch):
     a = brief._hash({"x": 1})
     monkeypatch.setenv("STRIDE_AI_MODEL", "claude-sonnet-5-6")

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 from datetime import date, datetime, timedelta
@@ -126,7 +127,13 @@ def _fallback_text(inputs: dict) -> str:
 
 
 def _call_claude(prompt: str, api_key: str) -> str:
-    return claude.text(prompt, "brief", api_key)
+    return _plain(claude.text(prompt, "brief", api_key))
+
+
+def _plain(text: str) -> str:
+    """The cards, iPad display and Siri show this as it is, so drop any Markdown marks."""
+    text = re.sub(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1", r"\2", text)
+    return re.sub(r"^#+\s+", "", text, flags=re.M)
 
 
 def _hash(inputs: dict) -> str:
