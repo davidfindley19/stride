@@ -46,6 +46,10 @@ def _extra(day: date) -> dict:
         return {}
 
 
+#: The plan's own text can be older than the race and the Runna schedule
+GROUND_RULES = ("If a race is listed below, that is the goal race, whatever the context above says. "
+                "Runna plans the running: on a day with a Runna run, that run replaces the plan's.")
+
 CALL_LABEL = {"go": "Go", "reduce": "Go easy", "rest": "Rest", "unknown": "No data"}
 
 
@@ -85,6 +89,7 @@ def _prompt(inputs: dict) -> str:
     return f"""You are a pragmatic endurance coach writing a short morning brief for one athlete.
 
 Context: {inputs['season']}
+{GROUND_RULES}
 Today: {inputs['weekday']} {inputs['date']}
 Training plan today: {inputs['winter_plan_today']}
 Runna calendar / Strava today: {inputs['planned_today'] or 'nothing'}
@@ -108,7 +113,8 @@ Write the brief:
 - If there's a last_night_warning, recommend an easier day than planned and say why in plain words. Don't diagnose anything.
 - Recommend from the training plan. If today's planned session is already done, say what (if anything) is left, or that the day's work is done.
 - If readiness is "rest" or "reduce", don't override it with a harder session; suggest the easier version of the plan instead.
-- Plain text, no headers, no bullet points, no emojis."""
+- Use only numbers given above. Give sleep as hours and minutes.
+- Plain text, no headers, no bullet points, no bold, no emojis."""
 
 
 def _fallback_text(inputs: dict) -> str:
@@ -209,6 +215,7 @@ def _week_prompt(inputs: dict) -> str:
     return f"""You are a pragmatic endurance coach writing a short weekly check-in for one athlete.
 
 Context: {inputs['season']}
+{GROUND_RULES}
 Today: {inputs['date']}
 
 This week vs. plan (status per session: done, swapped, missed, skipped, today, upcoming):

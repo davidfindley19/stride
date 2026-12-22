@@ -2535,6 +2535,7 @@ def api_insights():
     if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
     try:
         from garmin import claude
+        from garmin.brief import GROUND_RULES
         from garmin.plan import season_context
         api_key = _read_env("ANTHROPIC_API_KEY")
         if not api_key:
@@ -2545,6 +2546,7 @@ def api_insights():
         athlete = _json_mod.loads(_get_token("athlete", "{}") or "{}")
         prompt = f"""You are an experienced endurance coach reviewing {athlete.get('firstname', 'the athlete')}'s last 12 weeks.
 Season context: {season_context()}
+{GROUND_RULES}
 Race, goals and food logged: {_json_mod.dumps(_coach_context(datetime.now().date())) or 'none'}
 
 {_insights_context()}

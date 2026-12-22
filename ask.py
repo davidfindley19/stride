@@ -312,13 +312,14 @@ LOOKING = {"training_log": "Checking your workouts", "run_splits": "Reading the 
 
 def snapshot(src: Sources, today: date) -> str:
     from garmin import plan, readiness
+    from garmin.brief import GROUND_RULES
     conn = src.connect()
     try:
         r = readiness.compute(conn, today).as_dict()
         summary = plan.today_summary(conn, today)
     finally:
         conn.close()
-    return (f"Snapshot of today from Stride:\nSeason: {plan.season_context()}\n{summary}\nReadiness: {_dump(r)}\n"
+    return (f"Snapshot of today from Stride:\nSeason: {plan.season_context()}\n{GROUND_RULES}\n{summary}\nReadiness: {_dump(r)}\n"
             f"Race, goals, food through yesterday, warning signs: {_dump(src.context(today))}")
 
 
