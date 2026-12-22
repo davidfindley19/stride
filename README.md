@@ -22,7 +22,10 @@ card that explains the number. It follows light/dark mode and can be added to a 
   - **Fuel:** today's calories and macros, with before/during/after timing
   - **Last night:** HRV, resting HR, sleep, Body Battery, respiration, SpO₂ and sleep stress, each
     shown against your own normal range
+  - **Goals:** your race with a countdown, training phases and goal time, plus weekly, monthly,
+    yearly (this year or next) and sleep goals that track themselves
   - **This week** by sport, and your recent runs
+  - A **Heads-up** card appears only when two or more of last night's readings are off your normal
 - **Train**
   - The next 7 days of your winter block, editable: tap a day to change it, set the Burn focus,
     edit the weekly template with ✎, or re-pull Runna with ↻. Plus the weekly check-in.
@@ -37,19 +40,26 @@ card that explains the number. It follows light/dark mode and can be added to a 
     for its map, splits, Garmin training effect and time in heart-rate zones.
   - Year heatmap, shoe mileage, goal-race planner, and a 12-week review by Claude on request
 - **Health:** HRV against your baseline, resting HR, sleep stages, Body Battery, fitness age,
-  weight (logging also updates fuel targets), your heart-rate zones, and notes on what's changed
+  weight (logging also updates fuel targets), your heart-rate zones, and notes on what's changed.
+  **Last 4 weeks** compares every reading with the 4 weeks before and only calls it better or worse
+  when the change stands out from the noise; **Your patterns** shows what goes with better recovery
+  in your own history.
 - **Fuel** (ideas borrowed from Fuelin)
   - 21-day calorie and macro plan (pick any day for its details) and meal plans
   - **Session fuel:** for each session, carbs per hour and gel timing, fluid and sodium per hour,
     and grams before and after, from its length and effort, the forecast, your sweat rate and
     how much carb your gut has been trained to take
   - **Food log:** log as you go (one tap from your meal plans or recent foods, or by hand) to see
-    what's left today and which of your meals fit the next one
+    what's left today and which of your meals fit the next one. Food logged in Lose It is
+    included, by way of Apple Health and Health Auto Export (`POST /api/food/healthsync`)
   - **Recovery window** on Today for 2 hours after a workout, with recovery meals that fit
   - **Fuel lab:** sweat-rate tests and a gut-training log that personalise the numbers above
   - **Race fuel:** carb-load days before a half marathon or longer, race breakfast and an in-race
     gel schedule from your predicted finish
   - **Fuel consistency:** logged days against their targets, and whether big days get more carbs
+
+On a desktop (900px and up) there's a sidebar, cards in columns, and details in a panel on the
+right. Phones keep a single list.
 
 The **?** button opens the guide to every metric. The previous dashboard is still at `/classic`.
 
@@ -143,7 +153,13 @@ its Garmin background sync so the two don't sync the same database:
 - `stride.db` (SQLite) holds Garmin recovery and activities, your Strava activity history,
   cached AI briefs and the Garmin profile. Delete it to start fresh.
 - OAuth tokens live in `tokens.json` (mode 600) on this machine only, never in browser cookies.
-- `winter_plan.json` is your editable training template.
+- `winter_plan.json` is your editable training template; `goals.json` and `race.json` hold your goals.
+- With an Anthropic API key, the coach is sent your recent recovery, training, race, goals and
+  daily food totals (not individual foods) to write the brief, weekly check-in and 12-week review.
+- **Backups:** once a day Stride zips the database, goals, race, weights, shoes and plans into
+  `backup/auto/` and keeps 14. No tokens, passcodes or keys are included. They're on the same disk,
+  so keep Time Machine or another copy going too. To restore: stop Stride, unzip over this folder,
+  delete `stride.db-wal` and `stride.db-shm`, and start it again.
 - `.env`, tokens, the database and the plan are all in `.gitignore`.
 
 ---
@@ -164,6 +180,9 @@ its Garmin background sync so the two don't sync the same database:
     strava-dashboard/
     ├── app.py              — Flask app: Strava/Runna routes and the JSON API
     ├── runs.py             — run feed: run types, weekly mileage, bests, easy-pace trend
+    ├── goals.py            — goals and race goal time
+    ├── health_report.py    — 4-week report, warning signs, personal patterns
+    ├── backups.py          — daily backup of the database and your settings
     ├── display.py          — iPad display (data, lite HTML, page shell)
     ├── strava_store.py     — local Strava activity history (incremental sync)
     ├── fuel.py             — fuel day types and macro targets

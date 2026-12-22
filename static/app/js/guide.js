@@ -186,6 +186,7 @@ export const GUIDE = {
     body: [
       "Log what you eat and Stride shows it against the day's targets: calories, protein, carbs and fat, and what's left.",
       "Next suggests meals from your own meal plans that fit an even share of what's left for the rest of the day, so you know what, and how much, to eat next. One tap logs a meal; Custom takes anything else.",
+      "Foods you log in Lose It show up here too, through Apple Health and Health Auto Export on your phone. Change or delete those in Lose It. Log a food in one place or the other, since both are added up.",
       "Recent foods come first in the Log food sheet, most-used at the top. Servings scale a meal's macros (½ to 2).",
     ],
   },
@@ -250,6 +251,27 @@ export const GUIDE = {
       "Tap a day to see its sessions. From today on, you can change a day from there, the same as on the plan.",
     ],
   },
+  signals: {
+    title: "Heads-up",
+    body: [
+      "Shows up only when two or more of last night's readings are off your own normal at once: HRV below your baseline, resting heart rate well above your last 30 days, or breathing rate well above it.",
+      "One odd reading is usually noise. Several together often follow a hard day, a short night, alcohol, or the start of a cold. If you feel unwell, trust that over any number here.",
+    ],
+  },
+  healthreport: {
+    title: "Last 4 weeks",
+    body: [
+      "Each reading's average over the last 28 days, next to the 28 days before.",
+      ["Better or Worse shows only when the change is clearly bigger than your usual night-to-night swings.", "Steady means any difference is small enough to be chance.", "Breathing rate and training are shown without a verdict, because more isn't always better.", "Training counts Strava and Garmin together, without walks."],
+    ],
+  },
+  patterns: {
+    title: "Your patterns",
+    body: [
+      "Stride splits your own nights into two groups, such as after hard days and after rest days, and compares how you recovered. A pattern shows only when both groups have at least 12 nights and the gap clearly stands out.",
+      "They describe what has gone together for you so far. Other things can be behind them, and they can change as you get fitter.",
+    ],
+  },
   goals: {
     title: "Goals",
     body: [
@@ -283,7 +305,7 @@ export const GUIDE = {
 
 export const GUIDE_ORDER = [
   ["Today", ["readiness", "strain", "sleep", "coach", "vitals", "week", "weather", "bedtime"]],
-  ["Recovery", ["hrv", "rhr", "bodybattery", "fitnessage"]],
+  ["Recovery", ["healthreport", "patterns", "signals", "hrv", "rhr", "bodybattery", "fitnessage"]],
   ["Training", ["goals", "plan", "calendar", "load", "volume", "intensity", "fitness", "zones"]],
   ["Running", ["mileage", "easypace", "efficiency", "bests", "predictions", "runtypes", "streak", "heatmap", "yearreview"]],
   ["Fuel", ["fuel", "foodlog", "sessionfuel", "recovery", "racefuel", "fuellab", "fueltrend", "weight"]],

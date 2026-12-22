@@ -16,7 +16,7 @@ const LOOK = {
 };
 const DISTANCES = ["5K", "10K", "Half Marathon", "Marathon", "50K", "50M", "100K", "100M"];
 const PRED_KEY = { "5K": "5k", "10K": "10k", "Half Marathon": "half", Marathon: "marathon" };
-const PERIOD = { week: "a week", month: "a month", year: "a year" };
+const PER = { week: "a week", month: "a month", year: "a year" };
 const num = (v) => (+v).toLocaleString("en-US", { maximumFractionDigits: 1 });
 
 export function goalsCard(cls) {
@@ -108,6 +108,7 @@ async function loadFit(el, race) {
 
 // ── Goals ────────────────────────────────────────────────────────────────
 function goalTitle(g) {
+  const PERIOD = { ...PER, year: g.from_year && String(g.start || "").startsWith(String(g.from_year)) ? `in ${g.from_year}` : PER.year };
   if (g.metric === "sleep") return `Sleep ${num(g.target)} h a night`;
   if (g.metric === "run_miles") return `Run ${num(g.target)} mi ${PERIOD[g.period]}`;
   if (g.metric === "hours") return `Train ${num(g.target)} h ${PERIOD[g.period]}`;
@@ -117,6 +118,7 @@ function goalTitle(g) {
 
 function goalNote(g) {
   if (g.metric === "sleep") return g.value == null ? "Needs 3 nights of sleep data" : `${fmtHM(g.value * 3600)} average, last 7 nights`;
+  if (g.upcoming) return g.starts_in === 1 ? "Starts tomorrow" : `Starts January 1 · ${g.starts_in} days to go`;
   const now = `${num(g.value)} of ${num(g.target)}${g.unit === "mi" || g.unit === "h" ? ` ${g.unit}` : ""}`;
   const left = g.days_left === 1 ? "last day" : `${g.days_left} days left`;
   if (g.done) return `${now} · done${g.streak > 1 ? ` · ${g.streak} weeks in a row` : ""}`;
@@ -133,7 +135,7 @@ function goalRow(g, onclick) {
       g.history ? h("div.goal__weeks", { title: "Last 8 weeks, then this one", "aria-hidden": "true" },
         g.history.map((w) => h("i", { class: w.hit ? "is-hit" : "", title: `Week of ${fmtDate(w.start)}: ${num(w.value)}` })),
         h("i.is-now", { class: g.done ? "is-hit" : "" })) : null),
-    h("div.goal__pct", `${Math.floor(g.pct * 100)}%`));
+    g.upcoming ? h("span.pill", "Next") : h("div.goal__pct", `${Math.floor(g.pct * 100)}%`));
 }
 
 /** A little confetti the first time a goal is reached in each period. */
@@ -165,30 +167,35 @@ async function save(sheet, err, url, opts, msg, reload) {
 
 function openGoal(goal, data, reload) {
   const metrics = data.metrics, usual = data.usual || {};
-  let metric = goal ? goal.metric : "run_miles", period = goal && goal.period !== "night" ? goal.period : "week";
+  // In December "year" would only mean the days that are left, so offer next year too
+  const next = data.year + 1, december = new Date().getMonth() === 11 || (goal && goal.from_year === next);
+  let metric = goal ? goal.metric : "run_miles", period = goal && goal.period !== "night" ? (goal.from_year === next ? "next" : goal.period) : "week";
+  const PERIOD = { ...PER, year: december ? `in ${data.year}` : PER.year, next: `in ${next}` };
+  const periods = [["week", "Week"], ["month", "Month"], ["year", december ? String(data.year) : "Year"]].concat(december ? [["next", String(next)]] : []);
   const target = h("input.input", { type: "number", min: "0", step: "any", inputmode: "decimal", "aria-label": "Target" });
   if (goal) target.value = goal.target;
   const unit = h("span"), hint = h("p.sub", { style: { margin: 0, fontSize: "13.5px" } }), when = h("div.goal-when"), err = h("p.err", { role: "alert" });
-  const base = () => (usual[metric] == null ? null : usual[metric] * (metric === "sleep" ? 1 : { week: 1, month: 365 / 84, year: 365 / 7 }[period]));
+  const base = () => (usual[metric] == null ? null : usual[metric] * (metric === "sleep" ? 1 : { week: 1, month: 365 / 84, year: 365 / 7, next: 365 / 7 }[period]));
   const talk = () => {
     const b = base(), m = metrics.find((x) => x.key === metric);
     unit.textContent = metric === "sleep" ? "Hours a night" : `${m.label} ${PERIOD[period]}${m.unit === "mi" || m.unit === "h" ? ` (${m.unit})` : ""}`;
     const t = +target.value;
     const jump = (metric === "run_miles" || metric === "runs") && b > 0 && t > b * 1.5;
     hint.textContent = b == null ? "" : metric === "sleep" ? `You've averaged ${fmtHM(b * 3600)} over the last 30 nights.`
-      : `At your last 4 weeks' rate you'd do about ${num(period === "week" ? b : Math.round(b))} ${PERIOD[period]}.${jump ? ` This is ${num(t / b)}× that, so build up to it.` : ""}`;
+      : `At your last 4 weeks' rate you'd do about ${num(period === "week" ? b : Math.round(b))} ${PERIOD[period]}.${jump ? ` This is ${num(t / b)}× that, so build up to it.` : ""}${(period === "year" || period === "next") && data.year_so_far ? ` You've done ${num(data.year_so_far[metric])} so far in ${data.year}.` : ""}`;
   };
   const chips = h("div.goal-metrics", { role: "group", "aria-label": "What to track" }, metrics.map((m) => h("button.chip", { type: "button", "aria-pressed": String(m.key === metric), onclick: (e) => {
     metric = m.key;
     chips.querySelectorAll(".chip").forEach((c) => c.setAttribute("aria-pressed", String(c === e.currentTarget)));
     when.hidden = metric === "sleep"; talk();
   } }, h("span", { style: { color: LOOK[m.key].color, display: "inline-flex" } }, icon(LOOK[m.key].icon)), m.label)));
-  when.appendChild(h("div.field", "How often", seg([["week", "Week"], ["month", "Month"], ["year", "Year"]], period, (v) => { period = v; talk(); }, "How often")));
+  when.appendChild(h("div.field", "How often", seg(periods, period, (v) => { period = v; talk(); }, "How often")));
   when.hidden = metric === "sleep";
   target.addEventListener("input", talk);
   const submit = () => {
     if (!(+target.value > 0)) { err.textContent = "Add a target above 0."; target.focus(); return; }
-    save(sheet, err, "/api/goals", { method: "POST", body: { id: goal ? goal.id : null, metric, period, target: +target.value } }, goal ? "Goal updated" : "Goal added", reload);
+    save(sheet, err, "/api/goals", { method: "POST", body: { id: goal ? goal.id : null, metric, period: period === "next" ? "year" : period, target: +target.value,
+      from_year: metric === "sleep" ? null : period === "next" ? next : period === "year" && goal && goal.from_year !== next ? goal.from_year : null } }, goal ? "Goal updated" : "Goal added", reload);
   };
   target.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); });
   const actions = [{ label: goal ? "Save" : "Add goal", onclick: submit }];

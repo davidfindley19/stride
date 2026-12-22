@@ -35,6 +35,17 @@ CREATE TABLE IF NOT EXISTS weekly_digest (
 );
 """
 
+#: Set by app.py: day -> race, goals and food for the prompts ({} without it)
+EXTRA_CONTEXT = None
+
+
+def _extra(day: date) -> dict:
+    try:
+        return (EXTRA_CONTEXT(day) if EXTRA_CONTEXT else None) or {}
+    except Exception:  # noqa: BLE001 - the brief works without it
+        return {}
+
+
 CALL_LABEL = {"go": "Go", "reduce": "Go easy", "rest": "Rest", "unknown": "No data"}
 
 
@@ -66,6 +77,7 @@ def build_inputs(conn, day: date, planned: str | None = None) -> dict:
         "readiness": r.as_dict(),
         "recovery_7d": _recent_recovery(conn, day),
         "activities_7d": _recent_activities(conn, day),
+        "extra": _extra(day),
     }
 
 
@@ -86,9 +98,14 @@ Recovery, last 7 days (HRV ms, sleep seconds, resting HR bpm, Body Battery peak)
 Activities, last 7 days:
 {json.dumps(inputs['activities_7d'], indent=1)}
 
+Race, goals and food logged through yesterday (may be empty; days with little logged are left out):
+{json.dumps(inputs.get('extra') or {}, indent=1)}
+
 Write the brief:
 - Line 1: the recommendation for today in under 12 words (e.g. "Zwift endurance ride, 60 min, keep it Z2").
 - Then 2-3 sentences: why, citing the specific numbers that drove it, and one thing to focus on this week (e.g. strength frequency, sleep, easy-day discipline).
+- Bring up the race, a goal or yesterday's food only when it changes today's advice (e.g. low carbs before a hard session, a weekly goal one run away). Never suggest extra training just to hit a goal when readiness is "rest" or "reduce".
+- If there's a last_night_warning, recommend an easier day than planned and say why in plain words. Don't diagnose anything.
 - Recommend from the training plan. If today's planned session is already done, say what (if anything) is left, or that the day's work is done.
 - If readiness is "rest" or "reduce", don't override it with a harder session; suggest the easier version of the plan instead.
 - Plain text, no headers, no bullet points, no emojis."""
@@ -178,6 +195,7 @@ def build_week_inputs(conn: sqlite3.Connection, day: date) -> dict:
                  "ratio": load["ratio"], "status": load["status"]},
         "minutes_by_week": vol["weeks"],
         "recovery_trend": trend,
+        "extra": _extra(day),
     }
 
 
@@ -193,6 +211,7 @@ This week vs. plan (status per session: done, swapped, missed, skipped, today, u
 Training load (Garmin load units per week): {json.dumps(inputs['load'])}
 Minutes by sport, last 4 weeks (Monday start): {json.dumps(inputs['minutes_by_week'])}
 Recovery averages, last 7 days vs prior 21 days: {json.dumps(inputs['recovery_trend'])}
+Race, goals and food logged (may be empty): {json.dumps(inputs.get('extra') or {})}
 
 Write 3-4 sentences, plain text, no headers, bullets or emojis:
 1. How the week is going against the plan, with the counts.

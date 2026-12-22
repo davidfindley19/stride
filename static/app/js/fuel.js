@@ -2,6 +2,7 @@
    food log, race fuel, consistency, Fuel lab and meal plans.
    Data: /api/fuel/plan, /api/meals, food.js and lab.js endpoints. */
 import { h, api, icon, card, clear, skeleton, errorState, emptyState, fmtDate, fmtMin, cleanTitle, infoButton } from "./core.js";
+import { layoutMode, watchLayout } from "./desktop.js";
 import { foodCard, trendCard } from "./food.js";
 import { sessionFuel, labCard, raceCard } from "./lab.js";
 
@@ -9,12 +10,21 @@ const SOURCE = { strava: "From Strava", runna: "Runna plan", plan: "Winter plan"
 const TYPE_LABEL = { rest: "Rest", easy: "Easy", moderate: "Moderate", hard: "Hard", quality: "Hard", long: "Long", race: "Race" };
 let selected = null;
 
+/** Phones get one list. Desktops get what you've eaten next to what the day asks for. */
+function place(root, c, mode) {
+  root.classList.toggle("view--today", mode !== "phone");
+  if (mode === "phone") clear(root, c.plan, c.detail, c.food, c.race, c.trend, c.lab, c.meals);
+  else clear(root, c.plan, h("div.columns.fuel-cols", h("div.stack", c.food, c.trend, c.race), h("div.stack", c.detail, c.lab)), c.meals);
+}
+
 export async function mount(root) {
   const plan = card("Fuel plan", { icon: "fuel", color: "var(--fuel)", info: "fuel", cls: "span-12" }, skeleton(4, 30));
   const detail = h("div.span-12.stack");
   const food = h("div.span-12.stack");
   const meals = card("Meals", { icon: "layers", cls: "span-12" }, skeleton(5));
-  clear(root, plan, detail, food, raceCard("span-12"), trendCard("span-6"), labCard("span-6"), meals);
+  const c = { plan, detail, food, race: raceCard("span-12"), trend: trendCard("span-6"), lab: labCard("span-6"), meals };
+  place(root, c, layoutMode());
+  watchLayout("fuel", (mode) => place(root, c, mode));
 
   let f;
   try { f = await api("/api/fuel/plan", { ttl: 300000 }); }

@@ -11,6 +11,7 @@ import { bedtimeCard } from "./bedtime.js";
 import { progressBars, kcalHero, suggestions, openLogSheet } from "./food.js";
 import { sessionFuel, recoveryCard } from "./lab.js";
 import { goalsCard } from "./goals.js";
+import { signalsCard } from "./health-report.js";
 import { countUp, layoutMode, setMood, watchLayout } from "./desktop.js";
 
 const CALL = {
@@ -72,8 +73,9 @@ export async function mount(root) {
 function place(root, s, mode) {
   root.classList.toggle("view--today", mode !== "phone");
   if (!s.goals) s.goals = goalsCard();
+  if (!s.signals) s.signals = signalsCard();   // hidden unless last night stands out
   if (mode === "phone") {
-    clear(root, s.rings, s.coach, s.bedtime, s.plan, s.recovery, s.weather, s.fuel, s.goals, s.vitals, s.week, s.recent);
+    clear(root, s.rings, s.coach, s.signals, s.bedtime, s.plan, s.recovery, s.weather, s.fuel, s.goals, s.vitals, s.week, s.recent);
     return;
   }
   const cols = mode === "four" ? [[s.plan, s.weather], [s.week, s.recent], [s.recovery, s.goals, s.fuel], [s.bedtime, s.vitals]]
@@ -82,7 +84,7 @@ function place(root, s, mode) {
     : [[s.plan, s.weather, s.week, s.recent], [s.recovery, s.goals, s.fuel, s.bedtime, s.vitals]];
   s.plan.classList.add("is-lead");
   cols.forEach((col, c) => col.forEach((el, r) => el.style.setProperty("--i", 2 + c + r * 2)));
-  clear(root, h("section.hero", { "aria-label": "How you're doing today" }, s.coach, s.rings),
+  clear(root, h("section.hero", { "aria-label": "How you're doing today" }, s.coach, s.rings), s.signals,
     h("div.columns", cols.map((col) => h("div.stack", col))));
 }
 

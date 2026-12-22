@@ -1648,12 +1648,14 @@ def api_food_day():
         conn = _fuel_conn()
         try:
             target, day_type, label = _fuel_target(conn, ds)
-            entries = fuel_lab.food_for(conn, ds)
+            entries = fuel_lab.day_foods(conn, ds)
         finally:
             conn.close()
         eaten = fuel_lab.totals(entries)
         out = {"date": ds, "is_today": ds == now.strftime("%Y-%m-%d"), "day_type": day_type, "label": label,
-               "target": target, "eaten": eaten, "entries": entries, "slots": fuel_lab.SLOT_LABEL}
+               "target": target, "eaten": eaten, "entries": entries, "slots": fuel_lab.SLOT_LABEL,
+               "synced": sum(1 for e in entries if e.get("source") == "loseit"),
+               "sodium_mg": round(sum(e.get("sodium_mg") or 0 for e in entries))}
         if target:
             left = fuel_lab.remaining(target, eaten)
             out.update(left=left, progress=fuel_lab.progress(target, eaten))
@@ -1847,7 +1849,7 @@ def api_fuel_recovery():
     """The recovery window after a workout that finished in the last 2 hours:
     targets from the session itself and recovery meals that fit. {active: false} otherwise."""
     if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
-    import fuel
+    import fuel, fuel_lab
     try:
         now = _feature_now()
         conn = _fuel_conn()
@@ -1871,6 +1873,11 @@ def api_fuel_recovery():
                 return jsonify({"active": False})
             logged = conn.execute("SELECT name, protein, carbs FROM food_log WHERE date = ? AND logged_at >= ? "
                                   "ORDER BY logged_at", (now.strftime("%Y-%m-%d"), end.isoformat(timespec="seconds"))).fetchall()
+            # Lose It doesn't say when, only "Post Workout": that's this workout if it's today's only one
+            real = [r for r in rows if (r["start_local"] or "")[:10] == now.strftime("%Y-%m-%d") and (r["duration_s"] or 0) >= 20 * 60
+                    and (r["type_key"] or "") not in ("walking", "hiking", "casual_walking")]
+            if len(real) == 1:
+                logged = list(logged) + [f for f in fuel_lab.synced_for(conn, now.strftime("%Y-%m-%d")) if f["slot"] == "post"]
         finally:
             conn.close()
         at = _GARMIN_AS_STRAVA.get(act["type_key"] or "", "Workout")
@@ -2538,6 +2545,7 @@ def api_insights():
         athlete = _json_mod.loads(_get_token("athlete", "{}") or "{}")
         prompt = f"""You are an experienced endurance coach reviewing {athlete.get('firstname', 'the athlete')}'s last 12 weeks.
 Season context: {season_context()}
+Race, goals and food logged: {_json_mod.dumps(_coach_context(datetime.now().date())) or 'none'}
 
 {_insights_context()}
 
@@ -4160,6 +4168,100 @@ def api_year_review():
         return api_error(e)
 
 
+@app.route("/api/health/report")
+def api_health_report():
+    """Last 4 weeks vs the 4 before, last night's warning signs, and your own patterns (health_report.py)."""
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    try:
+        import health_report as hr
+        from garmin.sync import connect
+        today = datetime.now().date()
+        conn = connect(STRIDE_DB)
+        try:
+            rows = [dict(r) for r in conn.execute("SELECT * FROM recovery_daily WHERE date >= ? ORDER BY date",
+                                                  (str(today - timedelta(days=365)),))]
+            loads = {r[0]: r[1] or 0 for r in conn.execute("SELECT date, SUM(training_load) FROM garmin_activities GROUP BY date")}
+        finally:
+            conn.close()
+        acts = _merged_activities(strava_activities(), today - timedelta(days=84), today)
+        return jsonify({**hr.report(rows, acts, today), "signals": hr.signals(rows, loads, today),
+                        "patterns": hr.patterns(rows, loads), "nights": len(rows)})
+    except Exception as e:
+        return api_error(e)
+
+
+def _coach_context(day):
+    """What the coach should know beyond recovery and training: the race, goals and
+    food. Food stops at yesterday, so logging lunch doesn't trigger a new brief."""
+    import fuel_lab
+    import goals
+    out = {}
+    race = _goal_race()
+    try:
+        days_out = (datetime.strptime(race["date"], "%Y-%m-%d").date() - day).days if race else -1
+        if days_out >= 0:
+            out["race"] = {"name": race.get("name"), "distance": race.get("distance"), "days_out": days_out,
+                           "goal_time_s": race.get("goal_s")}
+    except (KeyError, TypeError, ValueError):
+        pass
+    try:
+        stored = _read_json_list(_goals_path())
+        if stored:
+            acts = _merged_activities(strava_activities(), goals.history_start(day), day)
+            conn = _fuel_conn()
+            try:
+                nights = [(r[0], r[1]) for r in conn.execute("SELECT date, sleep_seconds FROM recovery_daily WHERE date >= ?",
+                                                             (str(day - timedelta(days=31)),))]
+            finally:
+                conn.close()
+            got = [goals.progress(g, acts, nights, day) for g in stored if g.get("metric") in goals.METRICS]
+            out["goals"] = [{k: p.get(k) for k in ("label", "period", "target", "unit", "value", "done", "days_left", "pace_diff", "starts_in")
+                             if p.get(k) is not None} for p in got]
+    except Exception:  # noqa: BLE001 - the brief is still useful without goals
+        log.warning("coach: goals unavailable", exc_info=True)
+    try:
+        import health_report as hr
+        conn = _fuel_conn()
+        try:
+            rows = [dict(r) for r in conn.execute("SELECT * FROM recovery_daily WHERE date >= ? ORDER BY date", (str(day - timedelta(days=31)),))]
+            loads = {r[0]: r[1] or 0 for r in conn.execute("SELECT date, SUM(training_load) FROM garmin_activities GROUP BY date")}
+        finally:
+            conn.close()
+        sig = hr.signals(rows, loads, day)
+        if sig["active"]:   # so the brief agrees with the heads-up card on Today
+            out["last_night_warning"] = {"readings": [s["text"] for s in sig["signals"]], "yesterday_was_a_hard_day": sig["after_hard_day"]}
+    except Exception:  # noqa: BLE001
+        log.warning("coach: signals unavailable", exc_info=True)
+    try:
+        conn = _fuel_conn()
+        try:
+            t = fuel_lab.trend(conn, day, 8)
+        finally:
+            conn.close()
+        full = [d for d in t["days"] if d.get("pct") and not d["partial"] and d["date"] < str(day)]
+        if full:
+            out["food"] = {"full_days_logged_last_7": len(full), "typical_protein_pct_of_target": t["summary"]["protein_pct"],
+                           "typical_carbs_pct_of_target": t["summary"]["carbs_pct"]}
+            if full[-1]["date"] == str(day - timedelta(days=1)):
+                out["food"]["yesterday"] = {"eaten": full[-1]["eaten"], "target": full[-1]["target"]}
+    except Exception:  # noqa: BLE001
+        log.warning("coach: food unavailable", exc_info=True)
+    return out
+
+
+from garmin import brief as garmin_brief
+garmin_brief.EXTRA_CONTEXT = _coach_context
+
+
+@app.route("/api/backups")
+def api_backups():
+    """When Stride last copied its data (backups.py)."""
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    import backups
+    have = backups.dates(HERE)
+    return jsonify({"last": have[-1] if have else None, "count": len(have), "keep": backups.KEEP})
+
+
 def _goals_path():
     return os.path.join(DATA_DIR, "goals.json")
 
@@ -4210,6 +4312,7 @@ def api_goals():
         return jsonify({
             "goals": [goals.progress(g, acts, nights, today) for g in stored if g.get("metric") in goals.METRICS],
             "usual": goals.usual(acts, nights, today),
+            "year": today.year, "year_so_far": goals.year_so_far(acts, today),
             "metrics": [{"key": k, "label": m["label"], "unit": m["unit"], "periods": m["periods"]} for k, m in goals.METRICS.items()],
         })
     except Exception as e:
@@ -4388,6 +4491,8 @@ if __name__ == "__main__":
     # test server on another port) sharing the same database
     if not _read_env("STRIDE_NO_SYNC"):
         start_background_sync()
+        import backups
+        backups.start(HERE, STRIDE_DB)
     if not CLIENT_ID() or not CLIENT_SECRET():
         print("\n⚠️  Set STRAVA_CLIENT_ID and STRAVA_CLIENT_SECRET in .env\n")
     app.run(debug=False, host="0.0.0.0", port=int(_read_env("STRIDE_PORT") or 5000))

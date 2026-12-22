@@ -65,14 +65,16 @@ async function load(el, date, onChange) {
     h("div.sub", { style: { fontSize: "12px", fontWeight: 700, textTransform: "uppercase", letterSpacing: ".04em", padding: "10px 0 2px" } }, SLOT_LABEL[s] || s),
     xs.map((x) => h("div.food-row",
       h("div", { style: { minWidth: 0 } }, h("div.row__title", x.name), h("div.row__meta", macroLine(x))),
-      h("button.icon-btn", { type: "button", "aria-label": `Remove ${x.name}`, onclick: async () => {
+      x.source === "loseit" ? h("span.tag", { title: "Change this one in Lose It" }, "Lose It") : h("button.icon-btn", { type: "button", "aria-label": `Remove ${x.name}`, onclick: async () => {
         try { await api(`/api/food/log/${x.id}`, { method: "DELETE" }); toast("Removed"); refresh(); }
         catch (e) { toast((e && e.error) || "Couldn't remove that."); }
       } }, icon("x")))),
   ])) : h("p.sub", { style: { margin: "14px 0 0", fontSize: "13.5px" } },
     d.is_today ? "Nothing logged yet today. Log as you go and Stride shows what's left and what to eat next." : "Nothing logged for this day.");
 
-  clear(el, head, kcalHero(d), progressBars(d), suggestions(d, refresh), list);
+  clear(el, head, kcalHero(d), progressBars(d),
+    d.sodium_mg ? h("p.sub", { style: { margin: "10px 0 0", fontSize: "13px" } }, "Sodium ", h("b.tnum", { style: { color: "var(--text)" } }, `${d.sodium_mg.toLocaleString()} mg`), " from Lose It") : null,
+    suggestions(d, refresh), list);
 }
 
 /** Meals that fit the next eating occasion, with one-tap logging. */
@@ -216,6 +218,7 @@ function renderTrend(el, t) {
       h("li", h("span.key", { vars: { "--c": "var(--heart)" } }), "Protein % of target"),
       h("li", h("span.key", { vars: { "--c": "var(--fuel)" } }), "Carbs % of target"),
       h("li", "Dashed line = 100%")),
+    s.days_partial ? h("p.chart-note", `${s.days_partial === 1 ? "1 day looks" : `${s.days_partial} days look`} only partly logged (under 60% of the day's calories), so ${s.days_partial === 1 ? "it isn't" : "they aren't"} counted above.`) : null,
     ...tableToggle(["Date", "Day", "Calories", "Protein", "Carbs"], rows.map((r) => [fmtDate(r.date), r.day_type || "—",
       `${r.eaten.cal} / ${r.target.cal}`, `${r.eaten.protein} / ${r.target.protein} g`, `${r.eaten.carbs} / ${r.target.carbs} g`])));
   requestAnimationFrame(() => makeChart(box, () => {

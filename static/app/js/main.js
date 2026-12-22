@@ -1,5 +1,5 @@
 /* Stride shell: routing, top bar, settings, guide. */
-import { $, $$, h, api, icon, openSheet, setGuideOpener, setTheme, getTheme, seg, toast, forget, clear, dataChangedAt } from "./core.js";
+import { $, $$, h, api, icon, openSheet, setGuideOpener, setTheme, getTheme, seg, toast, forget, clear, dataChangedAt, fmtDate } from "./core.js";
 import { GUIDE, GUIDE_ORDER } from "./guide.js";
 import { initDesktop, loadSync, markNav } from "./desktop.js";
 
@@ -133,6 +133,11 @@ async function openSettings() {
   const runnaRow = settingsRow("calendar", "Runna calendar", null, { href: "/google/login" });
   runnaRow.appendChild(runna);
   const info = h("dl", { style: { display: "grid", gridTemplateColumns: "auto 1fr", gap: "4px 14px", margin: 0, fontSize: "13px" } });
+  const backup = h("p.sub", { style: { margin: 0, fontSize: "13px" }, hidden: true });
+  api("/api/backups").then((b) => {
+    backup.textContent = b.last ? `Backed up ${fmtDate(b.last)}. Stride keeps the last ${b.keep} days on the Mac Pro.` : "No backup yet. Stride makes one each day.";
+    backup.hidden = false;
+  }).catch(() => {});
   const sheet = openSheet({
     title: "Settings",
     body: [
@@ -146,6 +151,7 @@ async function openSettings() {
         settingsRow("wave", "Siri & Shortcuts", null, { onclick: () => openGuide("siri") })),
       h("div.settings-list", settingsRow("info", "About Stride", null, { onclick: () => { info.hidden = !info.hidden; } })),
       info,
+      backup,
       h("div.settings-list", settingsRow("logout", "Sign out of Strava", null, { href: "/logout", class: "settings-row--danger" })),
     ],
   });

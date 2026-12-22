@@ -5,6 +5,7 @@ import {
   h, api, icon, card, clear, skeleton, errorState, emptyState, fmtDate, fmtHM, seg, statTile, delta, mean, rolling,
   makeChart, chartOptions, crosshair, col, alpha, ZONES, toast, todayISO, infoButton,
 } from "./core.js";
+import { patternsCard, reportCard } from "./health-report.js";
 
 let rangeDays = 90;
 let hist = [];
@@ -19,7 +20,7 @@ export async function mount(root) {
   const bb = card("Body Battery", { icon: "battery", color: "var(--fuel)", info: "bodybattery", cls: "span-6" }, skeleton(5));
   const weight = card("Weight", { icon: "scale", info: "weight", cls: "span-6" }, skeleton(4));
   const zones = card("Heart-rate zones", { icon: "heart", color: "var(--heart)", info: "zones", cls: "span-6" }, skeleton(5));
-  clear(root, head, tiles, notes, hrv, rhr, sleep, bb, weight, zones);
+  clear(root, head, tiles, h("div.stack.span-5", notes, patternsCard()), reportCard("span-7"), hrv, rhr, sleep, bb, weight, zones);
 
   clear(head, h("span.sub", { style: { fontSize: "13px", fontWeight: 600 } }, "Show"),
     seg([["30", "30 days"], ["90", "90 days"]], String(rangeDays), (v) => { rangeDays = +v; draw(); }, "Range"));
@@ -87,8 +88,8 @@ function renderNotes(el) {
   const b7 = mean(lastN("bb_max", 7));
   if (b7 && b7 < 60) out.push(["warn", `Body Battery has peaked around ${Math.round(b7)} this week, so you're starting days drained.`]);
   body(el, out.length ? h("div", { style: { display: "grid", gap: "8px" } }, out.map(([kind, text]) =>
-    h("div", { style: { display: "flex", gap: "10px", alignItems: "flex-start" } },
-      h("span", { style: { color: kind === "good" ? "var(--good)" : "var(--warn)", flex: "none", marginTop: "1px" } }, icon(kind === "good" ? "checkCircle" : "info")),
+    h("div.pattern",
+      h("span", { style: { color: kind === "good" ? "var(--good)" : "var(--warn)" } }, icon(kind === "good" ? "checkCircle" : "info")),
       h("span", text)))) : emptyState("Nothing notable yet. Check back after a few more nights."));
 }
 

@@ -650,12 +650,20 @@ def save_targets(conn, days: list[dict]) -> None:
     conn.commit()
 
 
+PARTIAL_PCT = 60   # % of the day's calories below which a day looks half-logged
+
+
 def trend(conn, end: date, days: int = 28) -> dict:
-    """Eaten vs target per day, for days with any food logged."""
+    """Eaten vs target per day, for days with any food logged here or in Lose It."""
     start = (end - timedelta(days=days - 1)).isoformat()
     eaten = {r["date"]: r for r in _rows(conn.execute(
         "SELECT date, SUM(cal) cal, SUM(protein) protein, SUM(carbs) carbs, SUM(fat) fat, COUNT(*) n "
         "FROM food_log WHERE date BETWEEN ? AND ? GROUP BY date", (start, end.isoformat())))}
+    for r in conn.execute("SELECT date, metric, SUM(qty) q FROM health_nutrition WHERE date BETWEEN ? AND ? GROUP BY date, metric",
+                          (start, end.isoformat())).fetchall():
+        if r["metric"] in MACRO_KEYS:
+            day = eaten.setdefault(r["date"], {"date": r["date"], **{k: 0 for k in MACRO_KEYS}})
+            day[r["metric"]] = (day[r["metric"]] or 0) + r["q"]
     tgt = {r["date"]: r for r in _rows(conn.execute(
         "SELECT * FROM fuel_targets WHERE date BETWEEN ? AND ?", (start, end.isoformat())))}
     out = []
@@ -669,11 +677,14 @@ def trend(conn, end: date, days: int = 28) -> dict:
             row["pct"] = {k: round(100 * (e[k] or 0) / t[k]) if t[k] else None for k in MACRO_KEYS}
             p, c = row["pct"]["protein"] or 0, row["pct"]["carbs"] or 0
             row["on_target"] = p >= 90 and 80 <= c <= 120
+            # Well under the day's calories usually means a meal never got logged
+            row["partial"] = (row["pct"]["cal"] or 0) < PARTIAL_PCT
         out.append(row)
-    scored = [r for r in out if r.get("pct") and r["date"] < end.isoformat()]   # today isn't over
+    scored = [r for r in out if r.get("pct") and not r["partial"] and r["date"] < end.isoformat()]   # today isn't over
     summary = {
         "days_logged": sum(1 for r in out if r["logged"]),
         "days_scored": len(scored),
+        "days_partial": sum(1 for r in out if r.get("partial") and r["date"] < end.isoformat()),
         "on_target": sum(1 for r in scored if r.get("on_target")),
         "protein_pct": round(median(r["pct"]["protein"] for r in scored)) if scored else None,
         "carbs_pct": round(median(r["pct"]["carbs"] for r in scored)) if scored else None,
@@ -744,7 +755,8 @@ HEALTH_METRICS = {   # Health Auto Export metric name -> (our key, unit multipli
 
 def parse_health_export(body: dict) -> list[tuple]:
     """Health Auto Export's REST payload -> (metric, ext_id, sampled_at, source, date, qty, food, meal).
-    Samples are keyed on (metric, externalUUID), since Lose It stamps a whole day's entries with the same time;, so re-sending a window is harmless.
+    Samples are keyed on (metric, externalUUID), since Lose It stamps a whole day's
+    entries with the same time. Re-sending a window is harmless.
     Units are expected as kcal / g / mg (the app's defaults); kJ and oz are converted."""
     metrics = ((body.get("data") or body).get("metrics")) or []
     rows = []
@@ -788,6 +800,25 @@ def health_totals(conn, day: str) -> dict:
         n = max(n, r[2])
     out["samples"] = n
     return out
+
+
+#: Lose It's meal names -> Stride's slots
+HEALTH_SLOTS = {"breakfast": "breakfast", "lunch": "lunch", "dinner": "dinner", "snack": "snack", "snacks": "snack",
+                "pre-workout": "pre", "pre workout": "pre", "post-workout": "post", "post workout": "post",
+                "during workout": "during"}
+
+
+def synced_for(conn, day: str) -> list[dict]:
+    """The day's Lose It foods, shaped like food_log rows (no id: they're edited in Lose It)."""
+    return [{"id": None, "source": "loseit", "date": day, "name": f["food"] or "Food",
+             "slot": HEALTH_SLOTS.get((f["meal"] or "").strip().lower(), "snack"),
+             "sodium_mg": f.get("sodium_mg"), **{k: f.get(k) or 0 for k in MACRO_KEYS}}
+            for f in health_foods(conn, day)]
+
+
+def day_foods(conn, day: str) -> list[dict]:
+    """Everything eaten that day: logged in Stride, plus what Lose It sent."""
+    return food_for(conn, day) + synced_for(conn, day)
 
 
 def health_foods(conn, day: str) -> list[dict]:

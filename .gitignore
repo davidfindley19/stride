@@ -39,3 +39,7 @@ archive/
 
 # scratch
 _to_delete/
+
+# database copies and the last phone sync (personal health data)
+stride.db.bak-*
+last_healthsync.json

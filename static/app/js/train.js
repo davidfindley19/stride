@@ -114,12 +114,12 @@ function psess(s) {
 
 async function loadDigest(el, force) {
   clear(el, h("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" } },
-    h("span", { style: { color: "var(--ready)" } }, icon("sparkles")), h("b", "Weekly check-in")),
+    h("span", { style: { color: "var(--ready)" } }, icon("sparkles", "ico ico--16")), h("b", { style: { whiteSpace: "nowrap" } }, "Weekly check-in")),
     h("p.sub", { style: { margin: 0 } }, "Writing this week's check-in…"));
   try {
     const b = await api(`/api/brief/week${force ? "?force=1" : ""}`, { fresh: force, ttl: 600000 });
     clear(el, h("div", { style: { display: "flex", alignItems: "center", gap: "8px", marginBottom: "6px" } },
-      h("span", { style: { color: "var(--ready)" } }, icon("sparkles")), h("b", "Weekly check-in"),
+      h("span", { style: { color: "var(--ready)" } }, icon("sparkles", "ico ico--16")), h("b", { style: { whiteSpace: "nowrap" } }, "Weekly check-in"),
       h("span.faint", { style: { fontSize: "12px" } }, b.source === "ai" ? "Claude" : "rules-based"),
       h("button.link-btn", { type: "button", style: { marginLeft: "auto" }, onclick: () => loadDigest(el, true) }, icon("refresh"), "Rewrite")),
       h("p", { style: { margin: 0, whiteSpace: "pre-line" } }, b.text));

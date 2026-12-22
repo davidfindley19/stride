@@ -159,8 +159,18 @@ body { padding: 0 0 48px var(--side); }
 .runs-list .chip { background: var(--inset); box-shadow: none; padding: 6px 11px; }
 .runs-list .chip[aria-pressed="true"] { background: var(--accent); }
 
-/* Fuel: cards end where their content does */
-#view-fuel, #view-fuel .cols { align-items: start; }
+/* ── Fuel and Health ──────────────────────────────────────────────────── */
+#view-fuel .cols, #view-health, #view-train { align-items: start; }
+.columns.fuel-cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.fuel-cols .cols-2 { grid-template-columns: minmax(0, 1fr); }
+.fuel-cols .cols-3 { grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.fuel-cols .stat-grid--3, .fuel-cols .timing { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.fuel-cols .stat-grid--3 > :first-child { grid-column: auto; }
+.fuel-cols .stat-grid--4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#view-health .stat { background: var(--surface); box-shadow: var(--lift); border-radius: 20px; padding: 16px 18px; }
+#view-health .card .stat { background: var(--inset); box-shadow: none; }
+.signals { background: linear-gradient(110deg, var(--fuel-soft), transparent 60%), var(--surface); --glow: var(--fuel); }
+
 .link-btn { white-space: nowrap; }
 .link-btn svg { flex: none; }
 

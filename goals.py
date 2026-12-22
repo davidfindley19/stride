@@ -2,7 +2,8 @@
 Strava + Garmin activities, plus a 7-night sleep average.
 
 A goal is {id, metric, period, target}. Periods roll over by themselves (a
-weekly goal starts again on Monday), so there's nothing to log. Pure functions
+weekly goal starts again on Monday), so there's nothing to log. A yearly goal
+can carry from_year, so next year's can be set in December without counting now. Pure functions
 over activity_log.merge() output; app.py stores the list in goals.json.
 """
 from __future__ import annotations
@@ -27,8 +28,8 @@ HISTORY_WEEKS = 8
 MAX_GOALS = 8
 
 
-def clean(data: dict) -> dict:
-    """A valid {metric, period, target} from a request, or ValueError with a message."""
+def clean(data: dict, today: date | None = None) -> dict:
+    """A valid {metric, period, target[, from_year]} from a request, or ValueError with a message."""
     metric = data.get("metric")
     if metric not in METRICS:
         raise ValueError("Pick something to track.")
@@ -48,8 +49,20 @@ def clean(data: dict) -> dict:
     if metric in WHOLE:
         if target != int(target):
             raise ValueError("Use a whole number for that one.")
-        return {"metric": metric, "period": period, "target": int(target)}
-    return {"metric": metric, "period": period, "target": round(target, 1)}
+        target = int(target)
+    else:
+        target = round(target, 1)
+    out = {"metric": metric, "period": period, "target": target, "from_year": None}
+    if period == "year" and data.get("from_year") is not None:
+        this = (today or date.today()).year
+        try:
+            year = int(data["from_year"])
+        except (TypeError, ValueError):
+            year = 0
+        if not this - 1 <= year <= this + 1:
+            raise ValueError("Pick this year or next year.")
+        out["from_year"] = year
+    return out
 
 
 def upsert(goals: list[dict], new: dict, goal_id: int | None = None) -> list[dict]:
@@ -57,7 +70,9 @@ def upsert(goals: list[dict], new: dict, goal_id: int | None = None) -> list[dic
     out = [dict(g) for g in goals]
     if goal_id is not None and not any(g["id"] == goal_id for g in out):
         raise KeyError(goal_id)
-    twin = next((g for g in out if (g["metric"], g["period"]) == (new["metric"], new["period"]) and g["id"] != goal_id), None)
+    def key(g):
+        return g["metric"], g["period"], g.get("from_year")
+    twin = next((g for g in out if key(g) == key(new) and g["id"] != goal_id), None)
     if goal_id is None and twin:
         goal_id, twin = twin["id"], None
     if goal_id is not None:
@@ -114,6 +129,10 @@ def progress(goal: dict, acts: list[dict], nights: list[tuple[str, float | None]
         return out
 
     start, end = bounds(goal["period"], today)
+    if goal["period"] == "year" and (goal.get("from_year") or 0) > today.year:
+        first = date(goal["from_year"], 1, 1)
+        out.update(upcoming=True, value=0, start=first.isoformat(), starts_in=(first - today).days)
+        return out
     value = measure(goal["metric"], acts, start, today)
     shown = round(value, 1)   # judge what's on screen: 25.0 of 25 is done
     done = shown >= target
@@ -147,6 +166,10 @@ def usual(acts: list[dict], nights: list[tuple[str, float | None]], today: date)
     avg = sleep_average(nights, today, 30)
     out["sleep"] = round(avg, 1) if avg is not None else None
     return out
+
+
+def year_so_far(acts: list[dict], today: date) -> dict:
+    return {k: round(measure(k, acts, date(today.year, 1, 1), today), 1) for k in METRICS if k != "sleep"}
 
 
 def parse_race_time(text) -> int | None:

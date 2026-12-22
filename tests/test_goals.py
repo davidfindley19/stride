@@ -49,6 +49,22 @@ def test_year_pace_ignores_today():
     assert first["pace_diff"] == 0 and first["value"] == 0
 
 
+def test_next_years_goal_waits_then_counts():
+    g = {"id": 1, **goals.clean({"metric": "run_miles", "period": "year", "target": 500, "from_year": 2027}, TODAY)}
+    acts = [act("2026-06-01", mi=300), act("2027-01-02", mi=5)]
+    p = goals.progress(g, acts, [], TODAY)
+    assert p["upcoming"] and p["starts_in"] == 10 and p["pct"] == 0 and "pace_diff" not in p
+    p = goals.progress(g, acts, [], date(2027, 1, 2))
+    assert p["value"] == 5.0 and "upcoming" not in p
+    this = goals.clean({"metric": "run_miles", "period": "year", "target": 300}, TODAY)
+    assert len(goals.upsert([g], this)) == 2           # 2026 and 2027 can sit side by side
+    assert goals.year_so_far(acts, TODAY)["run_miles"] == 300.0
+    for bad in (2029, "x", 2020):
+        with pytest.raises(ValueError):
+            goals.clean({"metric": "runs", "period": "year", "target": 5, "from_year": bad}, TODAY)
+    assert goals.clean({"metric": "runs", "period": "week", "target": 5, "from_year": 2027}, TODAY)["from_year"] is None
+
+
 def test_sport_counts():
     acts = [act("2026-12-21", s) for s in ("run", "burn", "strength", "ride", "other")]
     n = {k: goals.measure(k, acts, *goals.bounds("week", TODAY)) for k in ("runs", "burn", "rides", "sessions", "hours")}
