@@ -176,6 +176,14 @@ def test_failure_leaves_the_chat_alone(src):
     assert ev[-1]["t"] == "error" and chat.messages == []
 
 
+def test_stopping_still_counts_the_cost(src):
+    chat, _ = ask.open_chat(None)
+    g = ask.answer(chat, "Hi", src, Fake(reply(say("Long answer"))))
+    assert next(g)["t"] == "text"
+    g.close()
+    assert claude.spent()["today"] == pytest.approx(0.008) and chat.messages == []
+
+
 def test_lookups_are_limited(src):
     fake = Fake(*[reply(use("trends"), stop="tool_use") for _ in range(ask.MAX_LOOKUPS)], reply(say("Done.")))
     chat, _ = ask.open_chat(None)

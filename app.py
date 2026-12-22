@@ -4302,7 +4302,7 @@ def api_ask():
         return jsonify({"error": f"That's too long. Keep it under {ask.MAX_QUESTION} characters."}), 400
     wanted = body.get("chat") if isinstance(body.get("chat"), str) else None
     chat, found = ask.open_chat(wanted)
-    if not chat.lock.acquire(blocking=False):
+    if not chat.lock.acquire(timeout=20):   # a stopped answer takes a moment to wind down
         return jsonify({"error": "Still answering your last question."}), 409
 
     def lines():

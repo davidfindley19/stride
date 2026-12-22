@@ -17,6 +17,8 @@ card that explains the number. It follows light/dark mode and can be added to a 
     Battery. Strain is your last 7 days of Garmin load as a share of your usual week. Tap any
     ring for the breakdown.
   - **Coach:** a short brief written by Claude from your data, with a rules-based fallback
+  - **Ask Stride** (desktop sidebar): ask about your own training. Claude looks things up with
+    read-only lookups; each answer shows what it cost
   - **Today's plan** with status, Runna runs and Peloton suggestions, plus add/skip for key sessions
     a change pushed off the plan
   - **Fuel:** today's calories and macros, with before/during/after timing
@@ -114,8 +116,9 @@ so rides count toward load and the plan.
 
 ### 4. Optional
 
-    ANTHROPIC_API_KEY=...        # coach brief, weekly check-in, 12-week review (Claude)
-    STRIDE_AI_MODEL=...          # override the Claude model
+    ANTHROPIC_API_KEY=...        # coach brief, weekly check-in, 12-week review, Ask Stride (Claude)
+    STRIDE_AI_DAILY_CAP=1.00     # most Claude may cost in a day, in dollars (default 1.00)
+    STRIDE_AI_MODEL=...          # override the Claude model everywhere (default: garmin/claude.py)
     ATHLETE_WEIGHT_LBS=185       # starting weight for fuel targets
     GOOGLE_CLIENT_ID=...         # Runna calendar (below)
     GOOGLE_CLIENT_SECRET=...
@@ -156,6 +159,9 @@ its Garmin background sync so the two don't sync the same database:
 - `winter_plan.json` is your editable training template; `goals.json` and `race.json` hold your goals.
 - With an Anthropic API key, the coach is sent your recent recovery, training, race, goals and
   daily food totals (not individual foods) to write the brief, weekly check-in and 12-week review.
+  Ask Stride sends your question and whatever it looks up to answer it: workouts, splits, sleep and
+  recovery, plan, daily food totals, trends and race predictions. Claude Opus 5.6 requires Anthropic
+  to keep requests for 30 days. Chats aren't saved on the Mac. `ai_usage` in the database logs cost.
 - **Backups:** once a day Stride zips the database, goals, race, weights, shoes and plans into
   `backup/auto/` and keeps 14. No tokens, passcodes or keys are included. They're on the same disk,
   so keep Time Machine or another copy going too. To restore: stop Stride, unzip over this folder,
@@ -181,6 +187,7 @@ its Garmin background sync so the two don't sync the same database:
     ├── app.py              — Flask app: Strava/Runna routes and the JSON API
     ├── runs.py             — run feed: run types, weekly mileage, bests, easy-pace trend
     ├── goals.py            — goals and race goal time
+    ├── ask.py              — Ask Stride: the read-only lookups and the chat with Claude
     ├── health_report.py    — 4-week report, warning signs, personal patterns
     ├── backups.py          — daily backup of the database and your settings
     ├── display.py          — iPad display (data, lite HTML, page shell)
@@ -188,7 +195,7 @@ its Garmin background sync so the two don't sync the same database:
     ├── fuel.py             — fuel day types and macro targets
     ├── peloton.py          — Peloton class library and picks
     ├── garmin/             — Garmin Personal API client, sync, readiness, load,
-    │                         winter plan, HR profile, AI brief/digest, routes
+    │                         winter plan, HR profile, AI brief/digest, Claude client and costs, routes
     ├── meals.json          — meal plan templates
     ├── static/
     │   ├── app/            — the app: index.html, stride.css, js/ (one ES module per

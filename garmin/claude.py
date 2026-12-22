@@ -133,7 +133,7 @@ def client(api_key: str | None = None):
         import anthropic
     except ImportError as exc:
         raise ClaudeError("Stride is missing the anthropic package. Run: .venv/bin/pip install -r requirements.txt") from exc
-    return anthropic.Anthropic(api_key=api_key, timeout=90.0, max_retries=1)
+    return anthropic.Anthropic(api_key=api_key, timeout=60.0, max_retries=1)
 
 
 def explain(exc: Exception) -> ClaudeError:

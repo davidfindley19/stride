@@ -399,8 +399,12 @@ def answer(chat: Chat, question: str, src: Sources, client=None) -> Iterator[dic
             extra = {"tool_choice": {"type": "none"}} if turn == MAX_LOOKUPS else {}
             with client.beta.messages.stream(system=SYSTEM, tools=tools, messages=messages, cache_control={"type": "ephemeral"},
                                              **extra, **claude.request_args("ask")) as stream:
-                for piece in stream.text_stream:
-                    yield {"t": "text", "d": piece}
+                try:
+                    for piece in stream.text_stream:
+                        yield {"t": "text", "d": piece}
+                except GeneratorExit:      # stopped by the reader: still count what it cost
+                    claude.record("ask", stream.get_final_message())
+                    raise
                 reply = stream.get_final_message()
             total += claude.record("ask", reply)
             messages = messages + [{"role": "assistant", "content": reply.content}]
