@@ -260,7 +260,7 @@ async function loadCoach(el, w, force) {
       h("div", { style: { minWidth: 0 } },
         h("p.coach__head", headline), rest ? h("p.coach__body", rest) : null,
         h("div.coach__src", { style: { display: "flex", alignItems: "center", gap: "10px" } },
-          b.source === "ai" ? "Written by Claude from your data" : "Rules-based (add an Anthropic API key for a written brief)", refresh))));
+          b.source === "ai" ? "Written by Claude from your data" : (b.note ? `Rules-based. ${b.note}` : "Rules-based (add an Anthropic API key for a written brief)"), refresh))));
   } catch (e) {
     replaceBody(el, errorState(e, () => loadCoach(el, w, true)));
   } finally {

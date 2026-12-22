@@ -2465,9 +2465,9 @@ def api_performance():
 @app.route("/api/ollama/models")          # old name, kept for cached pages
 def api_ai_status():
     """Whether the AI features (brief, digest, insights) have an API key."""
-    from garmin.brief import MODEL
+    from garmin import claude
     available = bool(_read_env("ANTHROPIC_API_KEY"))
-    return jsonify({"available": available, "models": [MODEL] if available else []})
+    return jsonify({"available": available, "models": sorted({claude.settings(f)[0] for f in claude.MODELS}) if available else []})
 
 
 def _insights_context():
@@ -2534,7 +2534,7 @@ def api_insights():
     """12-week AI review of training across Strava and Garmin."""
     if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
     try:
-        from garmin.brief import _call_claude
+        from garmin import claude
         from garmin.plan import season_context
         api_key = _read_env("ANTHROPIC_API_KEY")
         if not api_key:
@@ -2555,7 +2555,10 @@ Write a review with these bold section headers (markdown **Header**):
 **Next 4 weeks** - 2-3 concrete, specific actions.
 **Doing well** - one thing worth keeping.
 Be direct and specific; under 350 words."""
-        text = _call_claude(prompt, api_key, max_tokens=900)
+        try:
+            text = claude.text(prompt, "insights", api_key)
+        except claude.ClaudeError as e:
+            return jsonify({"error": str(e)}), 503
         result = {"insights": text, "weeks_analyzed": 12, "model": "Claude"}
         cache_set("insights", result)
         return jsonify(result)
@@ -4251,6 +4254,71 @@ def _coach_context(day):
 
 from garmin import brief as garmin_brief
 garmin_brief.EXTRA_CONTEXT = _coach_context
+
+
+# ── Feature: Ask Stride (ask.py) ──
+def _view_json(view, *args):
+    """What one of the JSON routes above returns, as a dict, so Ask Stride and the
+    pages always agree."""
+    with app.test_request_context("/"):
+        resp = app.make_response(view(*args))
+    data = resp.get_json(silent=True)
+    if resp.status_code >= 400 or not isinstance(data, dict):
+        raise ValueError((data or {}).get("error") or "not available right now")
+    return data
+
+
+def _ask_sources():
+    import ask
+    from garmin.sync import connect
+
+    def activities(start, end):
+        strava = strava_activities()
+        return _merged_activities(strava, start, end), {a["id"]: a for a in strava}
+    return ask.Sources(connect=lambda: connect(STRIDE_DB), activities=activities,
+                       run_detail=lambda run_id: _view_json(api_run, run_id)["summary"],
+                       health=lambda: _view_json(api_health_report), predictions=lambda: _view_json(api_race_predictions),
+                       context=_coach_context)
+
+
+@app.route("/api/ask", methods=["POST"])
+def api_ask():
+    """{question, chat?} -> one JSON object per line as Claude looks things up and answers.
+    JSON only, so another website can't post here and spend money."""
+    if not _get_token("access_token"): return jsonify({"error": "not authenticated"}), 401
+    if _cross_site() or not request.is_json:
+        return jsonify({"error": "Ask from the Stride page."}), 403
+    import ask
+    try:
+        body = _json_body()
+        question = str(body.get("question") or "").strip()
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    if not question:
+        return jsonify({"error": "Type a question first."}), 400
+    if len(question) > ask.MAX_QUESTION:
+        return jsonify({"error": f"That's too long. Keep it under {ask.MAX_QUESTION} characters."}), 400
+    wanted = body.get("chat") if isinstance(body.get("chat"), str) else None
+    chat, found = ask.open_chat(wanted)
+    if not chat.lock.acquire(blocking=False):
+        return jsonify({"error": "Still answering your last question."}), 409
+
+    def lines():
+        try:
+            if wanted and not found:
+                yield _json_mod.dumps({"t": "forgot"}) + "\n"
+            for event in ask.answer(chat, question, _ask_sources()):
+                yield _json_mod.dumps(event) + "\n"
+        finally:
+            chat.lock.release()
+    return app.response_class(lines(), mimetype="application/x-ndjson", headers={"Cache-Control": "no-store"})
+
+
+@app.route("/api/ai/usage")
+def api_ai_usage():
+    """What Claude has cost today and this month, and the daily limit."""
+    from garmin import claude
+    return jsonify(claude.spent())
 
 
 @app.route("/api/backups")

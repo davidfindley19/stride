@@ -1,7 +1,7 @@
 """Daily AI brief: what to do today and what to focus on.
 
-Generated once per day with Claude Haiku (same key/model app.py already uses),
-cached in SQLite, and regenerated only when the underlying data changes.
+Generated once per day with Claude (the model is set in claude.py), cached in
+SQLite, and regenerated only when the underlying data changes.
 Falls back to the rules-based readiness call when the API isn't available.
 """
 from __future__ import annotations
@@ -9,14 +9,14 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 from datetime import date, datetime, timedelta
 
-import requests
-
-from . import plan, readiness, training
+from . import claude, plan, readiness, training
 from .env import read_env
 
-MODEL = read_env("STRIDE_AI_MODEL") or "claude-haiku-4-5-20251001"
+# Two open tabs would each pay for the same text: the second waits and reads the first's
+_brief_lock, _week_lock = threading.Lock(), threading.Lock()
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS daily_brief (
@@ -119,45 +119,51 @@ def _fallback_text(inputs: dict) -> str:
     return f"{label} (readiness {r['score']}). " + " ".join(r["reasons"]) + "."
 
 
-def _call_claude(prompt: str, api_key: str, max_tokens: int = 300) -> str:
-    resp = requests.post(
-        "https://api.anthropic.com/v1/messages",
-        headers={"x-api-key": api_key, "anthropic-version": "2023-06-01",
-                 "content-type": "application/json"},
-        json={"model": MODEL, "max_tokens": max_tokens,
-              "messages": [{"role": "user", "content": prompt}]},
-        timeout=45,
-    )
-    resp.raise_for_status()
-    return resp.json()["content"][0]["text"].strip()
+def _call_claude(prompt: str, api_key: str) -> str:
+    return claude.text(prompt, "brief", api_key)
+
+
+def _hash(inputs: dict) -> str:
+    """Changes with the data or the model, so either one gets a fresh text."""
+    model = claude.settings("brief")[0]
+    return hashlib.sha256((json.dumps(inputs, sort_keys=True, default=str) + model).encode()).hexdigest()[:16]
+
+
+def _why(exc: Exception) -> str:
+    return str(exc) if isinstance(exc, claude.ClaudeError) else f"Claude is unavailable ({type(exc).__name__})."
 
 
 def get_brief(conn: sqlite3.Connection, day: date | None = None,
               planned: str | None = None, force: bool = False) -> dict:
+    with _brief_lock:
+        return _get_brief(conn, day, planned, force)
+
+
+def _get_brief(conn, day, planned, force) -> dict:
     conn.executescript(SCHEMA)
     day = day or date.today()
     inputs = build_inputs(conn, day, planned)
-    h = hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    h = _hash(inputs)
 
     cached = conn.execute("SELECT * FROM daily_brief WHERE date=?", (str(day),)).fetchone()
     if cached and not force and cached["input_hash"] == h and cached["source"] == "ai":
         return {"date": str(day), "text": cached["text"], "source": "ai",
                 "cached": True, "readiness": inputs["readiness"]}
 
-    source, text = "rules", _fallback_text(inputs)
+    source, text, note = "rules", _fallback_text(inputs), None
     api_key = read_env("ANTHROPIC_API_KEY")
     if api_key and inputs["readiness"]["score"] is not None:
         try:
             text, source = _call_claude(_prompt(inputs), api_key), "ai"
-        except Exception as exc:  # keep the rules-based brief
-            inputs["readiness"]["reasons"].append(f"(AI brief unavailable: {type(exc).__name__})")
+        except Exception as exc:  # keep the rules-based brief, and say why
+            note = _why(exc)
 
     conn.execute(
         "INSERT OR REPLACE INTO daily_brief (date, input_hash, source, text, created_at) "
         "VALUES (?,?,?,?,?)",
         (str(day), h, source, text, datetime.now().isoformat(timespec="seconds")))
     conn.commit()
-    return {"date": str(day), "text": text, "source": source, "cached": False,
+    return {"date": str(day), "text": text, "source": source, "cached": False, "note": note,
             "readiness": inputs["readiness"]}
 
 
@@ -228,23 +234,28 @@ def _week_fallback(inputs: dict) -> str:
 
 
 def get_weekly(conn: sqlite3.Connection, day: date | None = None, force: bool = False) -> dict:
+    with _week_lock:
+        return _get_weekly(conn, day, force)
+
+
+def _get_weekly(conn, day, force) -> dict:
     conn.executescript(SCHEMA)
     day = day or date.today()
     inputs = build_week_inputs(conn, day)
-    h = hashlib.sha256(json.dumps(inputs, sort_keys=True, default=str).encode()).hexdigest()[:16]
+    h = _hash(inputs)
     cached = conn.execute("SELECT * FROM weekly_digest WHERE date=?", (str(day),)).fetchone()
     if cached and not force and cached["input_hash"] == h and cached["source"] == "ai":
         return {"date": str(day), "text": cached["text"], "source": "ai", "cached": True}
 
-    source, text = "rules", _week_fallback(inputs)
+    source, text, note = "rules", _week_fallback(inputs), None
     api_key = read_env("ANTHROPIC_API_KEY")
     if api_key:
         try:
             text, source = _call_claude(_week_prompt(inputs), api_key), "ai"
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - keep the rules-based one
+            note = _why(exc)
     conn.execute(
         "INSERT OR REPLACE INTO weekly_digest (date, input_hash, source, text, created_at) "
         "VALUES (?,?,?,?,?)", (str(day), h, source, text, datetime.now().isoformat(timespec="seconds")))
     conn.commit()
-    return {"date": str(day), "text": text, "source": source, "cached": False}
+    return {"date": str(day), "text": text, "source": source, "cached": False, "note": note}

@@ -75,6 +75,7 @@ export function loadSync() {
 
 export function initDesktop({ openSettings, openGuide, refreshAll }) {
   $("#sideSettings").addEventListener("click", openSettings);
+  $("#sideAsk").addEventListener("click", () => import("./ask.js").then((m) => m.openAsk()).catch(() => toast("Couldn't open Ask Stride")));
   $("#sideGuide").addEventListener("click", () => openGuide());
   const btn = $("#sideSyncBtn");
   btn.addEventListener("click", async () => {
