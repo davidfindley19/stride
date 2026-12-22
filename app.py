@@ -7,7 +7,7 @@ from flask import Flask, redirect, request, session, jsonify, render_template_st
 import requests
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DATA_DIR = HERE   # weight_log.json, shoes.json, race.json (tests point this elsewhere)
+DATA_DIR = HERE   # weight_log.json, shoes.json, race.json, goals.json (tests point this elsewhere)
 log = logging.getLogger("stride")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -2098,7 +2098,7 @@ def api_hr_zones():
         return api_error(e)
 
 
-@app.route("/api/race/plan", methods=["GET","POST"])
+@app.route("/api/race/plan", methods=["GET","POST","DELETE"])
 def api_race_plan():
     """Race planner — store race and return training structure."""
     if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
@@ -2111,10 +2111,29 @@ def api_race_plan():
             datetime.strptime(str(data.get("date")), "%Y-%m-%d")
         except ValueError:
             return jsonify({"error": "race date must be YYYY-MM-DD"}), 400
+        import goals
         race = {"name": str(data.get("name") or "").strip() or "Race", "date": data["date"],
                 "distance": str(data.get("distance") or "5K")}
+        old = _goal_race() or {}
+        # When this race was set, so the countdown can show how far along you are
+        same_day = old.get("date") == race["date"]
+        race["set_on"] = (same_day and old.get("set_on")) or str(datetime.now().date())
+        race["goal_s"] = None
+        if "goal_time" in data:
+            try:
+                race["goal_s"] = goals.parse_race_time(data["goal_time"])
+            except ValueError as e:
+                return jsonify({"error": str(e)}), 400
+        elif old.get("distance") == race["distance"]:
+            race["goal_s"] = old.get("goal_s")   # the Runs form doesn't ask, so don't lose it
         with _data_lock:
             _write_atomic(race_path, _json.dumps(race, indent=2))
+        return jsonify({"ok": True})
+
+    if request.method == "DELETE":
+        with _data_lock:
+            if os.path.exists(race_path):
+                os.remove(race_path)
         return jsonify({"ok": True})
 
     try:
@@ -4137,6 +4156,74 @@ def api_year_review():
         out = year_review.build(acts, year, today, years=years)
         cache_set(key, out)
         return jsonify(out)
+    except Exception as e:
+        return api_error(e)
+
+
+def _goals_path():
+    return os.path.join(DATA_DIR, "goals.json")
+
+
+@app.route("/api/goals", methods=["GET", "POST"])
+def api_goals():
+    """Goals with live progress; POST {metric, period, target, id?} adds or changes one (goals.py)."""
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    import goals
+    if request.method == "POST":
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({"error": "Send a goal as JSON."}), 400
+        try:
+            new = goals.clean(data)
+            gid = int(data["id"]) if data.get("id") is not None else None
+        except (TypeError, ValueError) as e:
+            return jsonify({"error": str(e)}), 400
+        try:
+            with _data_lock:
+                stored = _read_json_list(_goals_path())
+                try:
+                    stored = goals.upsert(stored, new, gid)
+                except KeyError:
+                    return jsonify({"error": "That goal is gone. Reload the page."}), 404
+                except ValueError as e:
+                    return jsonify({"error": str(e)}), 400
+                _write_atomic(_goals_path(), json.dumps(stored, indent=2))
+            return jsonify({"ok": True})
+        except Exception as e:
+            return api_error(e)
+    try:
+        from garmin.sync import connect
+        today = datetime.now().date()
+        with _data_lock:
+            stored = _read_json_list(_goals_path())
+        acts = _merged_activities(strava_activities(), goals.history_start(today), today)
+        nights = []
+        try:
+            conn = connect(STRIDE_DB)
+            try:
+                nights = [(r[0], r[1]) for r in conn.execute(
+                    "SELECT date, sleep_seconds FROM recovery_daily WHERE date >= ?", (str(today - timedelta(days=31)),))]
+            finally:
+                conn.close()
+        except Exception:  # noqa: BLE001 - activity goals still work without sleep
+            log.warning("goals: sleep unavailable", exc_info=True)
+        return jsonify({
+            "goals": [goals.progress(g, acts, nights, today) for g in stored if g.get("metric") in goals.METRICS],
+            "usual": goals.usual(acts, nights, today),
+            "metrics": [{"key": k, "label": m["label"], "unit": m["unit"], "periods": m["periods"]} for k, m in goals.METRICS.items()],
+        })
+    except Exception as e:
+        return api_error(e)
+
+
+@app.route("/api/goals/<int:goal_id>", methods=["DELETE"])
+def api_goal_delete(goal_id):
+    if not _get_token("access_token"): return jsonify({"error":"not authenticated"}), 401
+    try:
+        with _data_lock:
+            stored = _read_json_list(_goals_path())
+            _write_atomic(_goals_path(), json.dumps([g for g in stored if g.get("id") != goal_id], indent=2))
+        return jsonify({"ok": True})
     except Exception as e:
         return api_error(e)
 

@@ -250,6 +250,14 @@ export const GUIDE = {
       "Tap a day to see its sessions. From today on, you can change a day from there, the same as on the plan.",
     ],
   },
+  goals: {
+    title: "Goals",
+    body: [
+      "Targets that track themselves from Strava and Garmin. There's nothing to log, and each one starts over when its week, month or year does.",
+      ["Weeks run Monday to Sunday. The dots are your last 8 weeks, then this one: filled means you hit the target.", "Ahead or behind pace compares you with an even spread across the month or year, up to yesterday.", "Burn & strength counts both. Walks aren't counted.", "Sleep is your average over the last 7 nights."],
+      "Your race shows the days since you set it, then the phases still to come. The finish time is what your recent runs point to today, not a forecast for race day.",
+    ],
+  },
   yearreview: {
     title: "Year in review",
     body: [

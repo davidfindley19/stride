@@ -10,6 +10,7 @@ import { weatherCard } from "./weather.js";
 import { bedtimeCard } from "./bedtime.js";
 import { progressBars, kcalHero, suggestions, openLogSheet } from "./food.js";
 import { sessionFuel, recoveryCard } from "./lab.js";
+import { goalsCard } from "./goals.js";
 import { countUp, layoutMode, setMood, watchLayout } from "./desktop.js";
 
 const CALL = {
@@ -74,10 +75,11 @@ function place(root, s, mode) {
     clear(root, s.rings, s.coach, s.bedtime, s.plan, s.recovery, s.weather, s.fuel, s.vitals, s.week, s.recent);
     return;
   }
-  const cols = mode === "four" ? [[s.plan, s.weather], [s.week, s.recent], [s.recovery, s.fuel], [s.bedtime, s.vitals]]
+  if (!s.goals) s.goals = goalsCard();   // desktop only, so phones never ask for it
+  const cols = mode === "four" ? [[s.plan, s.weather], [s.week, s.recent], [s.recovery, s.goals, s.fuel], [s.bedtime, s.vitals]]
     : mode === "three"
-    ? [[s.plan, s.weather, s.week], [s.recovery, s.fuel, s.recent], [s.bedtime, s.vitals]]
-    : [[s.plan, s.weather, s.week, s.recent], [s.recovery, s.fuel, s.bedtime, s.vitals]];
+    ? [[s.plan, s.weather, s.week], [s.recovery, s.goals, s.fuel], [s.bedtime, s.vitals, s.recent]]
+    : [[s.plan, s.weather, s.week, s.recent], [s.recovery, s.goals, s.fuel, s.bedtime, s.vitals]];
   s.plan.classList.add("is-lead");
   cols.forEach((col, c) => col.forEach((el, r) => el.style.setProperty("--i", 2 + c + r * 2)));
   clear(root, h("section.hero", { "aria-label": "How you're doing today" }, s.coach, s.rings),
